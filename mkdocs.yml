@@ -42,7 +42,7 @@ nav:
       - Guide développeur: developer-guide/index.md
       - Stratégie de tests: developer-guide/testing.md
       - Versions et reproductibilité: developer-guide/versions.md
-      - API (conventions): api/index.md
+      - API REST: api/index.md
       - Décisions (ADR):
           - decisions/index.md
           - decisions/0001-record-architecture-decisions.md
@@ -59,12 +59,17 @@ nav:
           - decisions/0012-retention-and-cleanup.md
           - decisions/0013-engine-versions-offline-symbols.md
           - decisions/0014-no-custom-parsers.md
+          - decisions/0015-phase1-runtime-storage-and-messaging.md
+          - decisions/0016-api-authentication.md
   - Documentation utilisateur:
       - user-guide/index.md
       - Installation: user-guide/installation.md
       - Configuration: user-guide/configuration.md
       - Référence de configuration: user-guide/configuration-reference.md
+      - Utilisation: user-guide/usage.md
       - CLI: user-guide/cli.md
+      - Interface web: user-guide/web-ui.md
   - Référence des outils:
       - engines/index.md
+      - integrity_check: engines/integrity_check.md
       - Modèle de fiche: engines/template.md

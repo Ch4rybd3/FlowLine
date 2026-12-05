@@ -22,10 +22,19 @@ def test_shipped_configuration_is_valid() -> None:
     assert cfg.storage.backend == "local"
 
 
-def test_no_engine_is_enabled_or_integrated_in_phase0() -> None:
+def test_no_forensic_engine_is_enabled_or_integrated_yet() -> None:
+    """Only the integrity check (sha256sum, not a parser) is integrated in Phase 1."""
     cfg = load_config(CONFIG_DIR)
-    assert all(not e.enabled for e in cfg.engines.engines)
-    assert all(e.integration_status.value == "planned" for e in cfg.engines.engines)
+    enabled = [e.id for e in cfg.engines.engines if e.enabled]
+    assert enabled == ["integrity_check"]
+    others = [e for e in cfg.engines.engines if e.id != "integrity_check"]
+    assert all(e.integration_status.value == "planned" for e in others)
+
+
+def test_pre_task_must_reference_a_declared_engine(config_copy: Path) -> None:
+    _edit(config_copy, "pipeline.yaml", lambda d: d.update(pre_tasks=["ghost"]))
+    with pytest.raises(ConfigurationError, match="pre_tasks"):
+        load_config(config_copy)
 
 
 def test_missing_file_is_reported(config_copy: Path) -> None:

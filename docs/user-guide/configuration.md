@@ -44,4 +44,18 @@ modification.
 | `experimental` | Adaptateur présent, non validé sur données de référence | Oui |
 | `integrated` | Adaptateur et tests réels présents | Oui |
 
-En Phase 0, tous les moteurs sont `planned`.
+Aujourd'hui, seul `integrity_check` (vérification d'intégrité par `sha256sum`, pas un
+moteur d'analyse) est `integrated`. Tous les moteurs forensic sont `planned`.
+
+## Paramètres ajoutés en Phase 1
+
+| Fichier | Clé | Rôle |
+|---|---|---|
+| `pipeline.yaml` | `pre_tasks` | Tâches exécutées sur chaque preuve avant les moteurs du profil (défaut `[integrity_check]`) |
+| `pipeline.yaml` | `retry.automatic` | Relance automatique des échecs non déterministes (défaut `false` : relance explicite) |
+| `pipeline.yaml` | `poll_interval_seconds`, `worker_heartbeat_seconds`, `worker_lost_after_seconds` | Cadence de l'orchestrateur, heartbeat des workers, délai au-delà duquel un worker silencieux est considéré perdu |
+| `security.yaml` | `api.rate_limit_per_minute`, `api.max_page_size` | Limitation de débit par token, taille maximale d'une page |
+| `storage.yaml` | `layout_version: 2` | Disposition du stockage (ADR-0015) |
+
+Valeurs par défaut, limites et implications de sécurité : voir la
+[référence complète](configuration-reference.md).

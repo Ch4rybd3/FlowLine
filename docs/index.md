@@ -10,24 +10,26 @@ DFIR-IRIS) passera uniquement par son API REST documentée.
 
 ## État du projet
 
-!!! warning "Phase 0 : fondations"
-    Le projet est en **Phase 0**. **Aucun moteur forensic n'est intégré** et aucune preuve
-    ne peut encore être traitée. Ce tableau indique honnêtement ce qui existe.
+!!! warning "Phase 1 : core pipeline"
+    La plateforme gère des investigations, reçoit des preuves, vérifie leur intégrité et
+    exécute des jobs de façon asynchrone. **Aucun moteur d'analyse forensic n'est encore
+    intégré.** Un profil qui en demande produit un job `partial`, avec la liste des moteurs
+    indisponibles. Ce tableau indique honnêtement ce qui existe.
 
 | Élément | État | Vérification |
 |---|---|---|
-| Architecture, ADR, modèle de menace | Rédigés | Revue humaine |
-| Modèle de domaine (cases, preuves, jobs, tâches, tentatives, artefacts) | Implémenté, sans persistance | Tests unitaires |
-| Machine à états des jobs et tâches | Implémentée | Tests unitaires |
-| Configuration YAML validée | Implémentée | Tests unitaires et de sécurité |
-| Contrat des adaptateurs de moteurs | Implémenté | Tests de contrat (adaptateur synthétique) |
-| Exécution sûre des processus externes | Implémentée | Tests de sécurité |
-| Format des messages de queue (v1) | Implémenté, sans transport | Tests unitaires |
-| Docker Compose (base, queue, API squelette) | Implémenté | `scripts/verify_deployment.sh` |
-| API REST : endpoint `health` uniquement | Squelette | Tests unitaires |
-| CLI : `config validate`, `engines list`, `version` | Implémentée | Tests unitaires |
-| Persistance, orchestrateur, authentification API | **Phase 1** | — |
-| Ingestion, extraction sûre, inventaire | **Phase 2** | — |
+| Architecture, ADR (0001 à 0016), modèle de menace | Rédigés | Revue humaine |
+| Modèle de domaine, machine à états | Implémentés | Tests unitaires |
+| Persistance PostgreSQL et migrations Alembic | Implémentées | Tests d'intégration (PostgreSQL réel) |
+| API REST v1 authentifiée (tokens à scopes, audit, limites) | Implémentée | Tests de sécurité et fonctionnels, `e2e.sh` |
+| Dépôt de preuves (flux, SHA-256, écriture unique en lecture seule) | Implémenté | Tests, `e2e.sh` |
+| Orchestrateur (plan, dépendances, priorités, concurrence, annulation, relance, reprise) | Implémenté, instance unique | Tests fonctionnels, `e2e.sh` |
+| Transport Valkey Streams, ACL par composant | Implémenté | Tests d'intégration, `verify_deployment.sh` |
+| Worker `worker-core` : contrôle d'intégrité `sha256sum` | Implémenté | Tests (vrai `sha256sum`), `e2e.sh` |
+| CLI client et administration | Implémentée | Tests fonctionnels |
+| UI légère (`/ui/`) | Implémentée | CSP testée ; pas de test navigateur automatisé |
+| Health / readiness | Implémentés | Tests, `verify_deployment.sh` |
+| Ingestion d'archives, extraction sûre, inventaire, détection de format | **Phase 2** | — |
 | Plaso, outils spécialisés, Volatility, images disque | **Phases 3 à 6** | — |
 | Normalisation, rapports | **Phase 7** | — |
 
@@ -35,4 +37,4 @@ DFIR-IRIS) passera uniquement par son API REST documentée.
 
 - **Architecture & développement** : fonctionnement interne, décisions, contrats, sécurité.
 - **Documentation utilisateur** : installation, configuration, utilisation.
-- **Référence des outils** : une fiche par moteur intégré (aucun pour l'instant).
+- **Référence des outils** : une fiche par outil intégré (aujourd'hui `sha256sum` pour l'intégrité, aucun moteur forensic).

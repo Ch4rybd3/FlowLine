@@ -1,6 +1,6 @@
 # ADR-0003 : File de travaux - PostgreSQL source de vérité, Valkey Streams comme transport
 
-- **Statut** : Acceptée
+- **Statut** : Acceptée, partiellement remplacée par [ADR-0015](0015-phase1-runtime-storage-and-messaging.md) (stream de résultats par worker, utilisateur `default` désactivé, gestion des tentatives perdues)
 - **Date** : 2026-12-05
 
 ## Contexte

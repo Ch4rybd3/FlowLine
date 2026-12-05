@@ -1,7 +1,10 @@
 # Modèle de données et états
 
 Le modèle de domaine est défini dans `backend/flowline/core/models.py`. Il ne dépend pas de la
-persistance. Le mapping vers PostgreSQL (Phase 1, ADR-0008) devra préserver tous ses champs.
+persistance. Le mapping vers PostgreSQL (ADR-0008) se trouve dans
+`backend/flowline/database/tables.py`. Les migrations Alembic sont dans
+`backend/flowline/database/migrations/` : un test compare le schéma migré aux modèles, sur
+SQLite et sur PostgreSQL.
 
 ```mermaid
 erDiagram
@@ -12,15 +15,22 @@ erDiagram
   TASK ||--o{ TASK_ATTEMPT : "tentatives (ajout seul)"
   TASK_ATTEMPT ||--o{ ARTIFACT : produit
   ARTIFACT }o--o{ ARTIFACT : derive_de
+  API_TOKEN ||--o{ AUDIT_EVENT : "acteur"
 ```
+
+Tables supplémentaires : `api_tokens` (empreinte SHA-256 du token, scopes, expiration,
+révocation), `audit_events` (opérations sensibles), `worker_status` (dernier heartbeat,
+moteurs disponibles et versions, tentatives en cours) et `job_evidence` (liaison job ↔
+preuves).
 
 | Entité | Points clés |
 |---|---|
 | `Case` | Périmètre de traitement (pas un case manager). Référence validée `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`. |
 | `Evidence` | Original immuable : taille, SHA-256, date d'ingestion, format déclaré et détecté, incohérence éventuelle, chiffrement. `original_filename` est conservé pour affichage uniquement. |
-| `Job` | Demande de traitement : preuves, profil **et version du profil**, priorité, statut agrégé. |
-| `Task` | Exécution d'un moteur. Dépendances, paramètres typés, nombre maximal de tentatives. |
-| `TaskAttempt` | Une exécution réelle : worker, version du moteur, code retour, invocation (sans secrets), erreur typée, sorties. **Ajout seul.** |
+| `Job` | Demande de traitement : preuves, profil **et version du profil**, priorité, statut agrégé et sa raison (`status_reason`), **plan d'exécution** (`plan`). |
+| `PlanEntry` | Décision du planificateur pour un moteur : `scheduled` (avec la tâche créée), `unavailable` (moteur non intégré ou désactivé) ou `not_applicable`, avec sa raison. |
+| `Task` | Exécution d'un moteur. Worker, preuves en entrée, dépendances, paramètres typés, timeout, nombre maximal de tentatives, raison du statut. |
+| `TaskAttempt` | Une exécution réelle : worker, version du moteur, code retour, invocation (sans secrets), erreurs typées, troncature de stdout/stderr, sorties. **Ajout seul.** |
 | `Artifact` | Tout objet stocké : original, extraction, inventaire, sortie native, normalisé, rapport, log, métadonnées. Provenance complète. |
 
 Règles imposées par le code :
@@ -66,9 +76,19 @@ stateDiagram-v2
 - Les statuts terminaux sont définitifs.
 - `cancel_requested` peut aboutir à un autre statut que `cancelled` : si le moteur a terminé
   avant la prise en compte de l'annulation, son résultat réel est enregistré.
-- **Relance** : depuis `failed`, `timed_out`, `cancelled` ou `partial`, `Task.retry()` ajoute
-  une nouvelle tentative et repasse la tâche en `queued`. Les tentatives précédentes restent
-  intactes, et leurs sorties sont sous un autre préfixe de stockage.
+- **Relance** (`POST /jobs/{id}/retry`, job terminé) : chaque tâche `failed`, `timed_out` ou
+  `cancelled` qui n'a pas épuisé `max_attempts` repasse en `pending`. L'orchestrateur crée
+  alors une **nouvelle tentative**. Les tentatives précédentes restent intactes et leurs
+  sorties sont sous un autre préfixe de stockage. Les tâches qui ne peuvent pas être
+  relancées sont listées avec leur raison.
+- **Relance automatique** : désactivée par défaut (`pipeline.retry.automatic`). Quand elle
+  est activée, elle ne s'applique jamais aux erreurs déterministes (`invalid_input`,
+  `integrity_error`, `unsupported_format`, `wrong_secret`, `security_limit`, `cancelled`).
+- **Dépendances** : une tâche dont une dépendance se termine sans succès passe en `failed`
+  (`dependency_failed`) sans être exécutée.
+- **Moteurs indisponibles** : un job dont le profil cite des moteurs non intégrés se termine
+  au mieux en `partial`, avec la raison `engines unavailable: …`. Il n'est jamais
+  `succeeded`.
 
 ## Statut d'un job
 
@@ -90,5 +110,7 @@ stateDiagram-v2
 `flowline.core.errors.ErrorCategory` : `invalid_input`, `unsupported_format`,
 `encrypted_archive`, `missing_secret`, `wrong_secret`, `security_limit`,
 `engine_unavailable`, `execution_error`, `timeout`, `cancelled`, `disk_full`,
-`partial_result`, `storage_error`, `configuration_error`, `internal_error`.
+`partial_result`, `storage_error`, `configuration_error`, `internal_error`,
+`integrity_error` (empreinte différente de celle enregistrée), `dependency_failed`,
+`interrupted` (worker ou message perdu : redémarrage, crash).
 Ces valeurs font partie du contrat public : elles ne sont jamais renommées.

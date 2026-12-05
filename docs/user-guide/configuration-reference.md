@@ -13,9 +13,14 @@ security impact. Unknown keys are rejected. Secrets are never configured in thes
 | `schema_version` | 1 | `1` |  | Configuration schema version. |  |
 | `concurrency.global_max_running_tasks` | int | `4` | >= 1, <= 256 | Maximum number of tasks running at once, all engines. |  |
 | `concurrency.default_engine_max_running_tasks` | int | `1` | >= 1, <= 64 | Per-engine limit applied when an engine does not set max_concurrency. |  |
-| `retry.default_max_attempts` | int | `1` | >= 1, <= 10 | Attempts allowed per task. Automatic retries are off by default; operators retry explicitly. |  |
+| `retry.default_max_attempts` | int | `3` | >= 1, <= 10 | Total attempts allowed per task, automatic and operator retries included. |  |
+| `retry.automatic` | bool | `false` |  | Retry failed, timed out or interrupted tasks automatically. Off by default: operators retry explicitly. |  |
 | `retry.backoff_seconds` | int | `60` | >= 0, <= 86400 | Delay before an automatic retry is dispatched. |  |
 | `default_priority` | int | `50` | >= 0, <= 100 | Default job priority. |  |
+| `pre_tasks` | list | `["integrity_check"]` |  | Engines run on every evidence item before the profile engines. Profile tasks of an evidence item depend on them. |  |
+| `poll_interval_seconds` | float | `1.0` | >= 0.1, <= 60 | Orchestrator scheduling loop interval. |  |
+| `worker_heartbeat_seconds` | int | `10` | >= 1, <= 300 | Interval between two worker heartbeats. |  |
+| `worker_lost_after_seconds` | int | `60` | >= 5, <= 3600 | A running attempt whose worker has not reported it for this long is marked interrupted. |  |
 | `log_format` | "json" or "console" | `"json"` |  | Structured log output format. |  |
 | `log_level` | "DEBUG" or "INFO" or "WARNING" or "ERROR" | `"INFO"` |  | Minimum log level. | DEBUG may log file paths from evidence; secrets are redacted at every level. |
 
@@ -39,6 +44,8 @@ security impact. Unknown keys are rejected. Secrets are never configured in thes
 | `process.max_captured_stream_bytes` | int | `16777216` | >= 65536, <= 1073741824 | stdout/stderr bytes kept per stream; the rest is truncated and flagged. |  |
 | `api.bind_address` | str | `"127.0.0.1"` |  | Address the API publishes on the host. | Loopback by default. Any other value requires a HTTPS reverse proxy (see docs). |
 | `api.max_upload_bytes` | int | `21474836480` | >= 1048576 | Maximum size of one upload through the API. | Larger evidence should be imported through the CLI. |
+| `api.rate_limit_per_minute` | int | `600` | >= 10, <= 100000 | Requests allowed per minute and per token (or per client address when unauthenticated). | Limits brute force and accidental overload. |
+| `api.max_page_size` | int | `200` | >= 10, <= 1000 | Largest page of a list. |  |
 | `api.cors_allowed_origins` | list | `[]` |  | Allowed CORS origins. Empty: no cross-origin access. | Never use '*'. |
 | `secrets.archive_secret_ttl_seconds` | int | `3600` | >= 60, <= 86400 | Lifetime of an archive password handed to the ingestion worker. | Secrets are deleted after use or when this TTL expires. |
 
@@ -48,7 +55,7 @@ security impact. Unknown keys are rejected. Secrets are never configured in thes
 |---|---|---|---|---|---|
 | `schema_version` | 1 | `1` |  | Configuration schema version. |  |
 | `backend` | "local" | `"local"` |  | Storage backend. Only 'local' exists in this version. |  |
-| `layout_version` | 1 | `1` |  | Version of the logical storage layout. |  |
+| `layout_version` | 2 | `2` |  | Version of the logical storage layout (ADR-0015). |  |
 | `local.root` | str | `"/data"` |  | Root directory of local storage (path inside the containers). | Must not be shared with other applications. |
 | `retention.work_cleanup` | "on_job_completion" or "on_job_success" or "manual" | `"on_job_success"` |  | When temporary work areas (extractions, scratch) are removed. Work areas of failed jobs are kept for diagnosis by default. |  |
 | `retention.results_retention_days` | int \| None | `null` | >= 1 | Days before results of a closed case may be purged. Null: never purged automatically. | Evidence and native outputs are never purged implicitly. |

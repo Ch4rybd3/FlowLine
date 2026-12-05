@@ -25,7 +25,7 @@ def test_models_reject_unknown_fields() -> None:
 
 
 @pytest.mark.parametrize(
-    "key", ["/abs/key", "a/../b", "a//b", "./a", "a/.", "a b", "a\\b", "", "a/\x00"]
+    "key", ["/abs/key", "a/../b", "a//b", "./a", "a/.", " a", "a /b", "a\\b", "", "a/\x00"]
 )
 def test_storage_keys_reject_traversal_and_odd_characters(key: str) -> None:
     with pytest.raises(ValidationError):

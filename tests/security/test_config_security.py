@@ -25,7 +25,10 @@ def test_cors_wildcard_rejected(config_copy: Path) -> None:
 
 
 def test_planned_engine_cannot_be_enabled(config_copy: Path) -> None:
-    _set(config_copy, "engines.yaml", lambda d: d["engines"][0].update(enabled=True))
+    def enable_first_planned(d):  # type: ignore[no-untyped-def]
+        next(e for e in d["engines"] if e["integration_status"] == "planned").update(enabled=True)
+
+    _set(config_copy, "engines.yaml", enable_first_planned)
     with pytest.raises(ConfigurationError, match="only planned"):
         load_config(config_copy)
 

@@ -171,7 +171,10 @@ class ProcessRunner:
         invocation: Invocation,
         log_dir: Path,
         cancel_event: threading.Event | None = None,
+        on_tick: Callable[[], None] | None = None,
     ) -> ProcessResult:
+        """Run the invocation. ``on_tick`` is called on every loop iteration (about
+        every 100 ms) from this thread, e.g. to poll cancellation notifications."""
         validate_invocation(invocation)
         log_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         for name in ("stdout.log", "stderr.log"):
@@ -204,7 +207,9 @@ class ProcessRunner:
             except OSError as exc:
                 start_error = f"failed to start process: {exc.strerror or exc}"
             else:
-                timed_out, cancelled = self._pump(proc, sinks, invocation, start, cancel_event)
+                timed_out, cancelled = self._pump(
+                    proc, sinks, invocation, start, cancel_event, on_tick
+                )
                 exit_code = proc.returncode
         finally:
             for sink in sinks.values():
@@ -231,6 +236,7 @@ class ProcessRunner:
         invocation: Invocation,
         start: float,
         cancel_event: threading.Event | None,
+        on_tick: Callable[[], None] | None,
     ) -> tuple[bool, bool]:
         assert proc.stdout is not None and proc.stderr is not None  # noqa: S101
         selector = selectors.DefaultSelector()
@@ -241,6 +247,8 @@ class ProcessRunner:
         terminated_at: float | None = None
         open_streams = 2
         while open_streams or proc.poll() is None:
+            if on_tick is not None:
+                on_tick()
             if terminated_at is None:
                 if time.monotonic() >= deadline:
                     timed_out = True

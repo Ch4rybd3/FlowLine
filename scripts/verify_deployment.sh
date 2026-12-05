@@ -18,7 +18,7 @@ expect() {
 }
 cond() { local desc="$1"; shift; if "$@"; then pass "$desc"; else fail "$desc"; fi; }
 
-services=(database queue api)
+services=(database queue api orchestrator worker-core)
 
 for svc in "${services[@]}"; do
   cid="$(docker compose ps -q "$svc")"
@@ -48,10 +48,28 @@ case "$published" in
   *) fail "API published on loopback only ($published)" ;;
 esac
 
+check_not "worker has no outbound network access" \
+  docker compose exec -T worker-core python -c 'import socket; socket.create_connection(("1.1.1.1", 443), timeout=5)'
+check_not "worker cannot reach the database" \
+  docker compose exec -T worker-core python -c 'import socket; socket.create_connection(("database", 5432), timeout=5)'
+check "worker reaches the queue" \
+  docker compose exec -T worker-core python -c 'import socket; socket.create_connection(("queue", 6379), timeout=5)'
+
+echo "worker isolation"
+worker_cid="$(docker compose ps -q worker-core)"
+expect "worker sees evidence read-only" 'evidence:false' \
+  docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data/store/evidence"}}evidence:{{.RW}}{{end}}{{end}}' "$worker_cid"
+check_not "worker cannot write evidence" \
+  docker compose exec -T worker-core sh -c 'touch /data/store/evidence/probe'
+check_not "worker does not see results or other staging areas" \
+  docker compose exec -T worker-core sh -c 'ls /data/store/results || ls /data/staging/worker_plaso || ls /data/incoming'
+check_not "worker has no database secret" \
+  docker compose exec -T worker-core sh -c 'ls /run/secrets/postgres_password'
+
 echo "queue access control"
-expect "unauthenticated client cannot write" 'NOPERM' \
+expect "unauthenticated client cannot write" 'NOAUTH|NOPERM' \
   docker compose exec -T queue valkey-cli SET flowline:q:probe 1
-expect "unauthenticated client cannot read keys" 'NOPERM' \
+expect "unauthenticated client cannot read keys" 'NOAUTH|NOPERM' \
   docker compose exec -T queue valkey-cli GET flowline:q:probe
 if [[ -r secrets/valkey_orchestrator_password ]]; then
   check "orchestrator user can write in its namespace" sh -c \
@@ -66,8 +84,19 @@ if [[ -r secrets/valkey_orchestrator_password ]]; then
     valkey-cli --user orchestrator DEL flowline:q:probe >/dev/null 2>&1
 fi
 
+if [[ -r secrets/valkey_worker_core_password ]]; then
+  wcli() { docker compose exec -T -e REDISCLI_AUTH="$(cat secrets/valkey_worker_core_password)" queue valkey-cli --user worker_core "$@"; }
+  expect "worker user cannot read another worker's stream" 'NOPERM' wcli XRANGE flowline:q:worker_plaso - +
+  expect "worker user cannot forge another worker's results" 'NOPERM' wcli XADD flowline:r:worker_plaso '*' m x
+  expect "worker user cannot publish events" 'NOPERM' wcli PUBLISH flowline:events:cancel x
+  expect "worker user cannot kill client connections" 'NOPERM' wcli CLIENT KILL TYPE normal
+  expect "worker user cannot read keys" 'NOPERM' wcli GET flowline:secret:probe
+fi
+
 echo "api"
 check "health endpoint responds" sh -c "curl -fsS http://${published}/api/v1/health | grep -q '\"ok\"'"
+check "readiness endpoint reports all checks ok" sh -c "curl -fsS http://${published}/api/v1/ready | grep -q '\"ready\"'"
+expect "API requires authentication" '^401$' curl -s -o /dev/null -w '%{http_code}' "http://${published}/api/v1/cases"
 
 echo
 if (( failures > 0 )); then echo "$failures check(s) FAILED"; exit 1; fi

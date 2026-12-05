@@ -3,9 +3,17 @@
 #   planned      - declared for planning only: no adapter, cannot be enabled
 #   experimental - adapter exists, not yet validated on reference data
 #   integrated   - adapter and real tests exist
-# As of Phase 0, NO engine is integrated.
+# No forensic engine is integrated yet (see docs/engines/). integrity_check is
+# not a forensic parser: it re-computes the SHA-256 of evidence with GNU
+# coreutils sha256sum and compares it with the value recorded at ingestion.
 schema_version: 1
 engines:
+  - id: integrity_check
+    name: Evidence integrity check (GNU coreutils sha256sum)
+    integration_status: integrated
+    enabled: true
+    worker: worker_core
+    accepted_families: []
   - id: plaso
     name: Plaso / log2timeline
     integration_status: planned

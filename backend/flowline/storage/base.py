@@ -1,11 +1,16 @@
-"""Storage abstraction and logical layout (ADR-0006).
+"""Storage abstraction and logical layout (ADR-0006, layout revised by ADR-0015).
 
-Keys are built by FlowLine from UUIDs and fixed segments only: nothing coming
-from evidence (file names, archive paths) ever becomes part of a key. The
-layout is object-store compatible (flat keys, no reliance on directories).
+Keys are built by FlowLine from UUIDs and fixed segments only. The only part a
+tool may influence is the relative path of a file *inside* its own attempt
+prefix, and that path is validated. Nothing coming from evidence ever becomes
+part of a key. The layout is object-store compatible (flat keys).
 
-Only the interface and layout exist in Phase 0; the local backend is
-implemented and validated in Phase 1.
+Top-level prefixes are separated by nature so that deployments can mount them
+independently (evidence read-only for workers):
+
+    evidence/<case_id>/<evidence_id>/original
+    inventory/<case_id>/<evidence_id>.json
+    results/<case_id>/<job_id>/<engine_id>/<task_id>/attempt-<n>/<relative path>
 """
 
 from __future__ import annotations
@@ -19,7 +24,7 @@ from uuid import UUID
 
 from flowline.core.models import is_safe_identifier, validate_storage_key
 
-LAYOUT_VERSION = 1
+LAYOUT_VERSION = 2  # ADR-0015
 
 
 @dataclass(frozen=True)
@@ -33,8 +38,15 @@ class StorageBackend(ABC):
     """Write-once object storage. Stored objects are immutable."""
 
     @abstractmethod
-    def put_file(self, key: str, source: Path) -> StoredObject:
-        """Store a copy of ``source`` under ``key``. Fails if the key exists."""
+    def put_file(
+        self, key: str, source: Path, *, move: bool = False, known_sha256: str | None = None
+    ) -> StoredObject:
+        """Store ``source`` under ``key``. Fails if the key exists.
+
+        ``move`` lets the backend consume the source file (cheap on the same
+        filesystem). ``known_sha256`` may only be passed by trusted callers that
+        hashed the very bytes they wrote themselves.
+        """
 
     @abstractmethod
     def open_read(self, key: str) -> BinaryIO:
@@ -42,7 +54,7 @@ class StorageBackend(ABC):
 
     @abstractmethod
     def stat(self, key: str) -> StoredObject:
-        """Return size and SHA-256 of a stored object."""
+        """Return size and SHA-256 of a stored object (re-computed)."""
 
     @abstractmethod
     def exists(self, key: str) -> bool: ...
@@ -53,7 +65,7 @@ class StorageBackend(ABC):
 
 
 class Layout:
-    """Builds storage keys for the logical case layout (version 1)."""
+    """Builds storage keys for the logical layout (version 1)."""
 
     @staticmethod
     def _key(*parts: str) -> str:
@@ -61,14 +73,14 @@ class Layout:
 
     @classmethod
     def evidence(cls, case_id: UUID, evidence_id: UUID) -> str:
-        return cls._key("cases", str(case_id), "evidence", str(evidence_id), "original")
+        return cls._key("evidence", str(case_id), str(evidence_id), "original")
 
     @classmethod
     def inventory(cls, case_id: UUID, evidence_id: UUID) -> str:
-        return cls._key("cases", str(case_id), "inventory", f"{evidence_id}.json")
+        return cls._key("inventory", str(case_id), f"{evidence_id}.json")
 
     @classmethod
-    def native_output_prefix(
+    def attempt_prefix(
         cls, case_id: UUID, job_id: UUID, task_id: UUID, engine_id: str, attempt: int
     ) -> str:
         if not is_safe_identifier(engine_id):
@@ -77,15 +89,9 @@ class Layout:
             raise ValueError("attempt numbers start at 1")
         # One prefix per attempt: a retry can never overwrite a previous attempt.
         return cls._key(
-            "cases",
-            str(case_id),
-            "results",
-            str(job_id),
-            engine_id,
-            str(task_id),
-            f"attempt-{attempt}",
+            "results", str(case_id), str(job_id), engine_id, str(task_id), f"attempt-{attempt}"
         )
 
     @classmethod
-    def metadata(cls, case_id: UUID) -> str:
-        return cls._key("cases", str(case_id), "metadata.json")
+    def attempt_file(cls, prefix: str, relative_path: str) -> str:
+        return cls._key(prefix, relative_path)

@@ -17,7 +17,7 @@ import stat
 import threading
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -26,7 +26,13 @@ from pathlib import Path
 from flowline.core.errors import ErrorCategory, FlowLineError
 from flowline.core.models import AttemptError, is_safe_identifier
 from flowline.core.states import RunStatus
-from flowline.security.process import Invocation, ProcessResult, ProcessRunner, redact_text
+from flowline.security.process import (
+    Invocation,
+    ProcessResult,
+    ProcessRunner,
+    ResourceLimits,
+    redact_text,
+)
 
 ParameterValue = str | int | float | bool
 
@@ -92,6 +98,11 @@ class ExecutionContext:
     # Paths to secret files (0600, tmpfs) - never the secret values themselves.
     secret_files: Mapping[str, Path] = field(default_factory=dict)
     cancel_event: threading.Event = field(default_factory=threading.Event)
+    # SHA-256 recorded at ingestion for each input path (str(path) -> hex digest).
+    input_sha256: Mapping[str, str] = field(default_factory=dict)
+    limits: ResourceLimits = field(default_factory=ResourceLimits)
+    # Called regularly while the engine runs (cancellation polling, heartbeats).
+    on_tick: Callable[[], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -241,7 +252,7 @@ class EngineAdapter(ABC):
                 AttemptError(category=ErrorCategory.CANCELLED, message="cancelled before start"),
             )
         try:
-            proc = runner.run(invocation, ctx.log_dir, ctx.cancel_event)
+            proc = runner.run(invocation, ctx.log_dir, ctx.cancel_event, ctx.on_tick)
         except FlowLineError as exc:
             return failure(
                 EngineStatus.FAILED,

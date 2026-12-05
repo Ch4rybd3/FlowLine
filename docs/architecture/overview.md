@@ -22,6 +22,7 @@ flowchart LR
     ORCH -. messages JSON .-> Q
   end
   subgraph PP[Processing Plane - données hostiles]
+    WC[worker-core]
     WI[worker-ingest]
     WP[worker-plaso]
     WS[worker-specialized]
@@ -31,19 +32,21 @@ flowchart LR
   end
   subgraph SP[Storage Plane]
     EV[(Preuves originales\nlecture seule)]
-    WK[(Espaces de travail\npar tentative)]
+    WK[(Staging par worker\net par tentative)]
     RS[(Résultats natifs\nimmuables)]
   end
   Q -. file par worker .-> PP
-  PP -. résultats .-> Q
+  PP -. résultats, stream par worker .-> Q
   PP -- lecture seule --> EV
   PP -- écriture --> WK
-  PP -- écriture --> RS
+  ORCH -- import de confiance --> RS
+  ORCH -- relecture --> WK
 ```
 
-!!! note "État"
-    En Phase 0 seuls PostgreSQL, Valkey et une API squelette sont déployés. Les workers
-    figurent ici comme **cible** et seront ajoutés phase par phase.
+!!! note "État (Phase 1)"
+    Sont déployés : PostgreSQL, Valkey, l'API, l'orchestrateur et `worker-core`, qui ne fait
+    que la vérification d'intégrité (`sha256sum`, ADR-0014). Les autres workers sont la
+    **cible** et seront ajoutés phase par phase.
 
 ### Control Plane
 
@@ -63,9 +66,47 @@ aussi dans un worker dédié (`worker-ingest`), jamais dans l'API.
 ### Storage Plane
 
 Stockage d'objets en écriture unique, organisé par une disposition logique versionnée
-(ADR-0006). Les preuves originales sont montées en lecture seule dans les workers. Chaque
-tentative écrit sous son propre préfixe : une relance ne peut pas écraser une tentative
-précédente.
+(ADR-0006, disposition v2 : ADR-0015). Les preuves originales sont montées en lecture seule
+dans les workers. Un worker écrit uniquement dans **son** staging. L'orchestrateur relit ce
+staging, calcule les empreintes et range les fichiers sous le préfixe propre à la
+tentative : une relance ne peut pas écraser une tentative précédente.
+
+## Flux de la Phase 1
+
+```mermaid
+sequenceDiagram
+  participant C as CLI / UI
+  participant A as API
+  participant DB as PostgreSQL
+  participant O as Orchestrateur
+  participant Q as Valkey
+  participant W as worker-core
+  participant S as Stockage
+  C->>A: POST /cases/{id}/evidence (flux brut)
+  A->>S: incoming/ puis store/evidence (SHA-256 au fil de l'eau, 0440)
+  A->>DB: preuve + audit
+  C->>A: POST /cases/{id}/jobs (profil)
+  A->>DB: job pending
+  O->>DB: plan (pré-tâches + moteurs du profil ; moteurs indisponibles notés)
+  O->>DB: tentative queued (validée avant envoi)
+  O->>Q: task.dispatch v1 → flowline:q:worker_core
+  W->>Q: task.started v1 → flowline:r:worker_core
+  W->>W: sha256sum (ProcessRunner, timeout, rlimits)
+  W->>Q: task.result v1 (chemins relatifs)
+  O->>S: relecture du staging, empreintes, déplacement vers results/
+  O->>DB: artefacts, statut tentative / tâche / job
+  C->>A: GET /jobs/{id} (suivi asynchrone)
+```
+
+**Annulation** : une tâche encore `pending` est annulée immédiatement. Si son message n'a
+pas encore été remis, il est retiré de la file (`XDEL`) et la tâche est annulée. Si le
+worker l'a déjà reçu, un événement est publié sur `flowline:events:cancel` : le worker tue
+le groupe de processus du moteur et renvoie un résultat `cancelled`.
+
+**Reprise** : PostgreSQL est la source de vérité. Après le redémarrage d'un service, ou de
+Valkey qui n'est pas persistant, une tentative dont le message ou le worker a disparu passe
+en `failed` (`interrupted`). Elle n'est jamais présentée comme réussie. Sa relance est
+explicite (ADR-0015).
 
 ## Flux de traitement cible
 
@@ -121,5 +162,13 @@ sequenceDiagram
 | `flowline.core.messages` | Messages de queue versionnés |
 | `flowline.engines.contract` | Contrat commun des adaptateurs |
 | `flowline.security.process` | Exécution sûre des processus externes |
-| `flowline.storage.base` | Interface de stockage et disposition logique |
+| `flowline.core.settings` | Paramètres d'exécution (variables d'environnement, fichiers secrets) |
+| `flowline.storage.base` / `.local` | Interface de stockage, disposition logique, backend local en écriture unique |
+| `flowline.database` | Tables SQLAlchemy, migrations Alembic, `Repository` |
+| `flowline.transport` | Interface de transport, Valkey Streams, implémentation mémoire (tests) |
+| `flowline.orchestration` | Planificateur (`planner`) et orchestrateur (`service`) |
+| `flowline.worker` | Boucle d'un worker et registre des adaptateurs par worker |
+| `flowline.engines.integrity` | Adaptateur `integrity_check` (`sha256sum`) |
+| `flowline.auth` | Tokens d'API (génération, hachage, scopes) |
 | `flowline.api` / `flowline.cli` | Interfaces |
+| `frontend/` | UI légère (HTML et JavaScript sans dépendance) |

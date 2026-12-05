@@ -2,10 +2,20 @@
 
 Chaque moteur intégré dispose d'une fiche (voir le [modèle](template.md)).
 
-!!! info "Aucun moteur intégré"
-    En Phase 0, aucun moteur n'est intégré. Les moteurs déclarés dans
-    `config/engines.yaml` sont au niveau `planned` : aucun adaptateur, aucune image, aucun
-    test réel. Leur présence ne signifie pas qu'ils fonctionnent.
+## Intégré
+
+| Outil | Worker | Rôle | Fiche |
+|---|---|---|---|
+| GNU `sha256sum` (`integrity_check`) | `worker-core` | Vérification d'intégrité des preuves, **pas un parseur** | [integrity_check](integrity_check.md) |
+
+## Moteurs forensic
+
+!!! info "Aucun moteur forensic intégré"
+    Les moteurs ci-dessous sont déclarés dans `config/engines.yaml` au niveau `planned` :
+    aucun adaptateur, aucune image, aucun test réel. Leur présence ne signifie pas qu'ils
+    fonctionnent. Un profil qui les cite produit un job `partial`, et le plan d'exécution
+    indique « engine unavailable ». Aucun traitement de remplacement n'est inventé
+    (ADR-0014).
 
 | Moteur | Worker prévu | Phase | État |
 |---|---|---|---|

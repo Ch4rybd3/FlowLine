@@ -19,7 +19,7 @@ else
 fi
 
 step "dependencies (locked)"
-uv sync --frozen --all-groups --quiet
+uv sync --frozen --all-groups --all-extras --quiet
 
 step "format"
 uv run ruff format --check backend tests scripts
@@ -51,6 +51,13 @@ if command -v docker >/dev/null 2>&1; then
   FLOWLINE_UID=1000 FLOWLINE_GID=1000 docker compose -f docker-compose.yml config --quiet
 else
   echo "docker not installed: skipped"
+fi
+
+step "integration tests (PostgreSQL, Valkey)"
+if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+  ./scripts/integration.sh -q
+else
+  echo "docker not available: skipped (run in CI)"
 fi
 
 printf '\nall checks passed\n'

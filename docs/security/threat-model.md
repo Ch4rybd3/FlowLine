@@ -24,11 +24,14 @@ flowchart TB
   OP[Opérateur / intégration] -- HTTPS via reverse proxy, token à scopes --> API
   API --> DB
   ORCH --> DB
-  API --> Q
+  API -- PING --> Q
   ORCH --> Q
-  Q --> W
+  Q -- sa file uniquement --> W
+  W -- son flux de résultats uniquement --> Q
   W -- lecture seule --> EV[(Preuves)]
-  W -- écriture limitée --> RS[(Résultats de la tentative)]
+  W -- écriture --> ST[(Son staging)]
+  ORCH -- relecture, empreintes --> ST
+  ORCH -- import --> RS[(Résultats immuables)]
 ```
 
 Un worker compromis ne doit pas pouvoir : lire ou modifier la base, lire les secrets d'autres
@@ -58,13 +61,25 @@ ni épuiser durablement les ressources de l'hôte.
 | Conteneur privilégié, root, capacités | non-root, `cap_drop: ALL`, `no-new-privileges`, rootfs en lecture seule | `docker-compose.yml` | Appliqué (`verify_deployment.sh`) |
 | Accès au daemon Docker | Socket jamais monté | `docker-compose.yml` | Appliqué (`verify_deployment.sh`) |
 | Exfiltration réseau | Réseau `control` interne, sans sortie | `docker-compose.yml` | Appliqué (`verify_deployment.sh`) |
-| Accès non autorisé à la queue | ACL Valkey : l'utilisateur anonyme ne peut que `PING` ; utilisateurs restreints à leurs clés | `install.sh` | Appliqué (`verify_deployment.sh`) |
+| Accès non autorisé à la queue | ACL Valkey : utilisateur `default` désactivé ; un utilisateur par composant, restreint à ses clés et commandes, sans commande `@dangerous` | `install.sh` | Appliqué (`verify_deployment.sh`) |
+| Worker compromis qui forge le résultat d'une tâche d'un autre worker | Flux de résultats par worker (ACL) ; un résultat n'est accepté que de son worker et pour la tentative courante | `install.sh`, `orchestration/service.py` | Appliqué (tests, `verify_deployment.sh`) |
+| Worker compromis qui déclare de fausses sorties (empreinte, taille, liens, fichiers spéciaux, chemins hors staging) | L'orchestrateur relit lui-même le staging, calcule les empreintes, refuse les fichiers non réguliers et les noms non sûrs (`security_limit`) ; chemins relatifs validés | `orchestration/service.py`, `core/messages.py` | Appliqué (tests) |
+| Worker compromis qui lit les résultats d'autres tâches, les téléversements ou la base | Montages limités (preuves en lecture seule et son staging), réseau `processing` sans base, aucun secret de base | `docker-compose.yml` | Appliqué (`verify_deployment.sh`) |
+| Preuve modifiée après dépôt | Écriture unique (`0440`, lien sans remplacement) ; recalcul du SHA-256 par `integrity_check` avant toute analyse | `storage/local.py`, `engines/integrity.py` | Appliqué (tests, `e2e.sh`) |
+| Tentative perdue présentée comme réussie | Détection des messages et workers perdus, catégorie `interrupted`, pas de relance silencieuse | `orchestration/service.py` | Appliqué (tests) |
 | Mot de passe par défaut connu | Secrets aléatoires générés localement, jamais écrasés | `install.sh` | Appliqué |
 | API exposée sur Internet | Publication sur `127.0.0.1` par défaut, avertissement sinon | compose, `install.sh` | Appliqué (`verify_deployment.sh`) |
-| Accès API non authentifié | Tokens à scopes, haché en base, révocation | Phase 1 | Prévu |
+| Accès API non authentifié | Tokens à scopes, hachés (SHA-256) en base, expiration, révocation ; `401` uniforme ; tous les endpoints sauf `health`, `ready` et `openapi.json` | `api/auth.py`, `database/repository.py` | Appliqué (tests : chaque route est vérifiée) |
+| Token exposé (argv, logs, base, URL) | CLI : token lu dans un fichier ou l'environnement, jamais en argument ; jamais dans une URL ; journaux nettoyés des motifs `flt_…` ; audit par identifiant | `cli/main.py`, `core/logging.py` | Appliqué (tests, vérification manuelle de la stack) |
+| Abus de l'API (volume) | Limitation de débit par token ou par IP ; pagination plafonnée | `api/ratelimit.py` | Appliqué (tests) |
+| Téléversement hostile (taille, nom, traversée) | Limite vérifiée pendant le flux (`413`) ; nom conservé pour l'affichage seulement ; clés à partir d'UUID ; fichier temporaire `0600` en `O_EXCL`, `O_NOFOLLOW` | `api/routes.py` | Appliqué (tests) |
+| Contenu actif dans les résultats (XSS) | Téléchargement toujours en `application/octet-stream` et pièce jointe ; l'UI n'utilise que `textContent` ; CSP stricte | `api/routes.py`, `frontend/` | Appliqué (tests pour l'API et la CSP ; l'UI est relue, sans test navigateur automatisé) |
+| Écho de données sensibles dans les erreurs | Les erreurs de validation ne renvoient pas les valeurs soumises ; message générique pour les erreurs internes | `api/app.py` | Appliqué (tests) |
+| Actions sensibles non tracées | Journal d'audit : cases, preuves, jobs, annulations, relances, téléchargements, tokens | `api/routes.py` | Appliqué (tests) |
 | Zip Slip, liens, bombes de décompression, fichiers spéciaux | Extraction sûre avec limites (ADR-0011) | Phase 2 | Prévu |
 | Secret d'archive stocké en base | Transit éphémère par référence opaque (ADR-0009) | Phase 2 | Prévu |
-| Parseur compromis qui lit des secrets d'un autre composant | Workers sans accès DB, ACL par worker, secrets par tâche | Phase 2+ | Prévu |
+| Parseur compromis qui lit des secrets d'un autre composant | Workers sans accès DB ni secret de base, ACL par worker (appliqués) ; secrets par tâche | Phase 2+ | Partiel |
+| Remplissage du disque par un worker via son staging | `RLIMIT_FSIZE` par fichier ; quota de staging par worker | Phase 3 (ADR-0015) | Partiel |
 | Profils seccomp/AppArmor spécifiques | Profil seccomp Docker par défaut actif ; profils dédiés par worker | Phase 3+ (ADR-0007) | Partiel |
 
 !!! warning "AppArmor"

@@ -64,11 +64,15 @@ class ConcurrencyConfig(ConfigModel):
 
 class RetryConfig(ConfigModel):
     default_max_attempts: int = Field(
-        1,
+        3,
         ge=1,
         le=10,
-        description="Attempts allowed per task. Automatic retries are off by default; "
-        "operators retry explicitly.",
+        description="Total attempts allowed per task, automatic and operator retries included.",
+    )
+    automatic: bool = Field(
+        False,
+        description="Retry failed, timed out or interrupted tasks automatically. Off by "
+        "default: operators retry explicitly.",
     )
     backoff_seconds: int = Field(
         60, ge=0, le=86400, description="Delay before an automatic retry is dispatched."
@@ -80,6 +84,24 @@ class PipelineConfig(ConfigModel):
     concurrency: ConcurrencyConfig = Field(default_factory=ConcurrencyConfig)
     retry: RetryConfig = Field(default_factory=RetryConfig)
     default_priority: int = Field(50, ge=0, le=100, description="Default job priority.")
+    pre_tasks: list[EngineId] = Field(
+        default_factory=lambda: ["integrity_check"],
+        description="Engines run on every evidence item before the profile engines. Profile "
+        "tasks of an evidence item depend on them.",
+    )
+    poll_interval_seconds: float = Field(
+        1.0, ge=0.1, le=60, description="Orchestrator scheduling loop interval."
+    )
+    worker_heartbeat_seconds: int = Field(
+        10, ge=1, le=300, description="Interval between two worker heartbeats."
+    )
+    worker_lost_after_seconds: int = Field(
+        60,
+        ge=5,
+        le=3600,
+        description="A running attempt whose worker has not reported it for this long is "
+        "marked interrupted.",
+    )
     log_format: LogFormat = Field(LogFormat.JSON, description="Structured log output format.")
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = Field(
         "INFO",
@@ -186,6 +208,15 @@ class ApiSecurityConfig(ConfigModel):
         description="Maximum size of one upload through the API.",
         json_schema_extra=_sec("Larger evidence should be imported through the CLI."),
     )
+    rate_limit_per_minute: int = Field(
+        600,
+        ge=10,
+        le=100_000,
+        description="Requests allowed per minute and per token (or per client address when "
+        "unauthenticated).",
+        json_schema_extra=_sec("Limits brute force and accidental overload."),
+    )
+    max_page_size: int = Field(200, ge=10, le=1000, description="Largest page of a list.")
     cors_allowed_origins: list[str] = Field(
         default_factory=list,
         description="Allowed CORS origins. Empty: no cross-origin access.",
@@ -254,7 +285,9 @@ class StorageConfig(ConfigModel):
     backend: Literal["local"] = Field(
         "local", description="Storage backend. Only 'local' exists in this version."
     )
-    layout_version: Literal[1] = Field(1, description="Version of the logical storage layout.")
+    layout_version: Literal[2] = Field(
+        2, description="Version of the logical storage layout (ADR-0015)."
+    )
     local: LocalStorageConfig = Field(default_factory=LocalStorageConfig)
     retention: RetentionConfig = Field(default_factory=RetentionConfig)
 
@@ -301,6 +334,9 @@ class EngineConfig(ConfigModel):
 class EnginesConfig(ConfigModel):
     schema_version: Literal[1] = Field(1, description="Configuration schema version.")
     engines: list[EngineConfig] = Field(default_factory=list, description="Declared engines.")
+
+    def get(self, engine_id: str) -> EngineConfig | None:
+        return next((e for e in self.engines if e.id == engine_id), None)
 
     @model_validator(mode="after")
     def _unique_ids(self) -> EnginesConfig:
@@ -370,6 +406,9 @@ class ProfilesConfig(ConfigModel):
     schema_version: Literal[1] = Field(1, description="Configuration schema version.")
     profiles: list[ProfileConfig] = Field(default_factory=list, description="Profiles.")
 
+    def get(self, profile_id: str) -> ProfileConfig | None:
+        return next((p for p in self.profiles if p.id == profile_id), None)
+
 
 # --------------------------------------------------------------------------- aggregate
 
@@ -405,6 +444,9 @@ class FlowLineConfig(ConfigModel):
             for family in engine.accepted_families:
                 if family not in known_families:
                     errors.append(f"engine {engine.id!r}: unknown family {family!r}")
+        for engine_id in self.pipeline.pre_tasks:
+            if engine_id not in engine_ids:
+                errors.append(f"pipeline.pre_tasks: unknown engine {engine_id!r}")
         profile_ids = [p.id for p in self.profiles.profiles]
         dup_profiles = {p for p in profile_ids if profile_ids.count(p) > 1}
         if dup_profiles:

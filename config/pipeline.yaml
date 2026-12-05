@@ -5,8 +5,14 @@ concurrency:
   global_max_running_tasks: 4
   default_engine_max_running_tasks: 1
 retry:
-  default_max_attempts: 1
+  default_max_attempts: 3
+  automatic: false
   backoff_seconds: 60
 default_priority: 50
+# Run on every evidence item before the profile engines (chain of custody).
+pre_tasks: [integrity_check]
+poll_interval_seconds: 1.0
+worker_heartbeat_seconds: 10
+worker_lost_after_seconds: 60
 log_format: json
 log_level: INFO

@@ -2,12 +2,13 @@
 
 | Catégorie | Dossier | Contenu | Exécution |
 |---|---|---|---|
-| Unitaires | `tests/unit/` | Modèle, états, configuration, messages, disposition du stockage, API, CLI | `uv run pytest` |
-| Sécurité | `tests/security/` (marqueur `security`) | Exécuteur de processus, contrat des adaptateurs, configuration hostile | `uv run pytest -m security` |
+| Unitaires | `tests/unit/` | Modèle, états, configuration, messages, disposition du stockage, réglages, API, CLI, documentation générée à jour | `uv run pytest` |
+| Sécurité | `tests/security/` (marqueur `security`) | Exécuteur de processus, contrat des adaptateurs, configuration hostile, stockage local, API (authentification de chaque route, scopes, téléversements hostiles, débit, fuites de secrets), journaux | `uv run pytest -m security` |
+| Fonctionnels | `tests/functional/` | API, orchestrateur et worker **réels** dans un même processus (`tests/platform.py`), sur SQLite et un transport en mémoire. Le vrai `sha256sum` est exécuté. Succès, preuve altérée, profils avec moteurs indisponibles, annulation (avant planification, en file, en cours), relance, redémarrage, message perdu, crash du worker, résultat forgé, erreurs de queue, CLI de bout en bout. | `uv run pytest` |
 | Contrat des adaptateurs | `tests/security/test_engine_contract.py` puis un fichier par moteur | Comportement commun : succès, partiel, timeout, annulation, entrées invalides | `uv run pytest` |
-| Intégration | `tests/integration/` (marqueur `integration`) | Base, queue, workers réels (Phase 1+) | CI, job dédié |
+| Intégration | `tests/integration/` (marqueur `integration`) | Valkey réel (cycle de vie des messages, retrait, messages supprimés en attente, pub/sub, erreurs sans secret) et PostgreSQL réel (migrations aller-retour, schéma identique aux modèles, pipeline complet) | `./scripts/integration.sh` (conteneurs jetables), inclus dans `scripts/ci.sh` |
 | Déploiement | `scripts/verify_deployment.sh` | Propriétés de sécurité vérifiées sur la stack démarrée | CI, job `deployment` |
-| Bout en bout | `tests/e2e/` (Phase 3+) | Jeux de données de test documentés | CI |
+| Bout en bout | `scripts/e2e.sh` | Critères de sortie de la Phase 1 sur la stack déployée (données synthétiques). Jeux de données de référence des moteurs : Phase 3+. | CI, job `deployment` |
 
 ## Règles
 
@@ -22,8 +23,16 @@
 - Un critère d'acceptation n'est jamais déclaré satisfait sans test ou vérification
   reproductible.
 
-## Couverture actuelle (Phase 0)
+## Couverture
 
-Les tests couvrent les modules implémentés. La commande `uv run pytest --cov=flowline`
-affiche la couverture. Aucun seuil n'est imposé tant que le code est essentiellement
-structurel.
+La commande `uv run pytest --cov=flowline` affiche la couverture. Aucun seuil n'est imposé
+pour l'instant. Les chemins non couverts par les tests en processus (connexion Valkey et
+PostgreSQL réelle, points d'entrée des services) le sont par les tests d'intégration et
+par `scripts/e2e.sh`.
+
+## Limites connues des tests
+
+- L'UI n'a pas de test navigateur automatisé : sa CSP et son service par l'API sont
+  testés, et son code est relu (affichage par `textContent` uniquement).
+- La plateforme en processus utilise un transport mémoire. La sémantique propre à Valkey
+  est couverte par `tests/integration/`.

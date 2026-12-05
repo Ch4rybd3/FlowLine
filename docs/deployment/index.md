@@ -1,22 +1,43 @@
 # Déploiement
 
-## Services (Phase 0)
+## Services (Phase 1)
 
-| Service | Image | Rôle | Réseaux |
-|---|---|---|---|
-| `database` | `postgres:17-bookworm` (digest épinglé) | Source de vérité (utilisée à partir de la Phase 1) | `control` |
-| `queue` | `valkey/valkey:8-alpine` (digest épinglé) | Transport des messages, sans persistance | `control` |
-| `api` | `flowline-control` (construite localement) | API REST (endpoint `health` uniquement) | `edge`, `control` |
+| Service | Image | Rôle | Réseaux | Données montées |
+|---|---|---|---|---|
+| `database` | `postgres:17-bookworm` (digest épinglé) | Source de vérité | `control` | `data/postgres` |
+| `queue` | `valkey/valkey:8-alpine` (digest épinglé) | Transport des messages, sans persistance | `control`, `processing` | aucune (tmpfs) |
+| `migrate` | `flowline-control` | Applique les migrations puis s'arrête | `control` | aucune |
+| `api` | `flowline-control` | API REST et UI (`/ui/`) | `edge`, `control` | `data/pipeline` → `/data` |
+| `orchestrator` | `flowline-control` | Planification, dispatch, import des résultats, reprise | `control` | `data/pipeline` → `/data` |
+| `worker-core` | `flowline-worker-core` | Vérification d'intégrité (`sha256sum`) | `processing` | `store/evidence` en **lecture seule**, `staging/worker_core` |
 
-Aucun worker n'est défini : les moteurs ne sont pas intégrés. Le service `orchestrator`
-arrive en Phase 1, `worker-ingest` en Phase 2, puis un worker par famille de moteurs.
+Les autres workers (`worker-ingest` en Phase 2, puis un par famille de moteurs) suivront
+le modèle de `worker-core`.
 
 ## Réseaux
 
 - `edge` : seul réseau avec un port publié (l'API), sur **127.0.0.1** par défaut.
-- `control` : réseau **interne**, sans route vers l'extérieur.
-- `processing` (à partir de la Phase 2) : réseau interne réservé aux workers. Ils y joignent
-  uniquement la queue, avec un utilisateur ACL restreint à leur propre file.
+- `control` : réseau **interne**, sans route vers l'extérieur. API, orchestrateur, base,
+  queue.
+- `processing` : réseau **interne** réservé aux workers. Ils n'y joignent **que la queue**,
+  avec un utilisateur ACL restreint à leur propre file. La base n'est pas joignable.
+
+## Données
+
+```text
+data/
+├── postgres/                    base de données (service database uniquement)
+└── pipeline/                    monté sur /data (storage.local.root)
+    ├── store/                   écriture unique, disposition v2 (ADR-0015)
+    │   ├── evidence/<case>/<evidence>/original        0440
+    │   └── results/<case>/<job>/<engine>/<task>/attempt-<n>/{native,logs}/
+    ├── incoming/                téléversements en cours (API)
+    └── staging/<worker>/        espace de travail de chaque worker
+```
+
+L'API et l'orchestrateur montent tout `pipeline/` : le passage de `incoming/` ou `staging/`
+vers `store/` se fait alors sans copie. Un worker ne voit que les preuves, en lecture
+seule, et son propre staging.
 
 ## Durcissement appliqué à tous les services
 
@@ -39,15 +60,42 @@ transmis aux conteneurs via les `secrets` Compose (montés sous `/run/secrets/`)
 
 | Fichier | Usage |
 |---|---|
-| `postgres_password` | Mot de passe du rôle `flowline` (SCRAM-SHA-256) |
-| `valkey_orchestrator_password` | Mot de passe de l'utilisateur Valkey `orchestrator` (Phase 1) |
-| `valkey_users.acl` | ACL Valkey : contient seulement des **empreintes SHA-256** des mots de passe |
+| `postgres_password` | Mot de passe du rôle `flowline` (SCRAM-SHA-256). Monté dans `database`, `migrate`, `api`, `orchestrator`, **jamais dans un worker**. |
+| `valkey_api_password` | Utilisateur Valkey `api` : `PING` seulement (préparation, healthcheck de la queue) |
+| `valkey_orchestrator_password` | Utilisateur `orchestrator` : flux `flowline:q:*` et `flowline:r:*`, publication des annulations. Aucun accès à `flowline:secret:*`. |
+| `valkey_worker_core_password` | Utilisateur `worker_core` : lecture de `flowline:q:worker_core`, écriture de `flowline:r:worker_core`, écoute de `flowline:events:cancel`. Aucune autre clé, aucune commande d'administration. |
+| `valkey_users.acl` | ACL Valkey : contient seulement des **empreintes SHA-256** des mots de passe. L'utilisateur `default` est **désactivé**. |
+
+Les composants lisent leurs mots de passe dans des fichiers (`*_PASSWORD_FILE`), jamais
+dans des variables d'environnement.
+
+## Variables d'environnement des services
+
+| Variable | Services | Rôle |
+|---|---|---|
+| `FLOWLINE_CONFIG_DIR` | tous | Répertoire de configuration (`/etc/flowline`) |
+| `FLOWLINE_DATA_ROOT` | (optionnel) | Remplace `storage.local.root` |
+| `FLOWLINE_DATABASE_HOST`, `_PORT`, `_NAME`, `_USER`, `_PASSWORD_FILE` | contrôle | Connexion PostgreSQL |
+| `FLOWLINE_QUEUE_HOST`, `_PORT`, `_USER`, `_PASSWORD_FILE` | contrôle, workers | Connexion Valkey |
+| `FLOWLINE_WORKER_ID` | workers | Identité du worker (`worker_core`) : détermine ses adaptateurs et sa file |
+| `FLOWLINE_FRONTEND_DIR` | api | Fichiers de l'UI |
 
 ## Exposition au-delà de l'hôte
 
 Ne modifiez `FLOWLINE_API_BIND` que derrière un reverse proxy HTTPS correctement configuré
-(TLS, limitation de taille et de débit, en-têtes). L'API n'a pas encore d'authentification :
-**ne l'exposez pas avant la Phase 1.**
+(TLS, limitation de taille et de débit, en-têtes). L'API exige un token pour tout endpoint
+autre que `health`, `ready` et `openapi.json`. Le reverse proxy doit accepter des corps de
+requête aussi gros que `security.api.max_upload_bytes`, et transmettre le flux sans le
+mettre entièrement en mémoire tampon (`proxy_request_buffering off` avec nginx).
+
+## Vérifications
+
+| Script | Contrôle |
+|---|---|
+| `scripts/verify_deployment.sh` | Propriétés de sécurité de la stack démarrée : non-root, rootfs en lecture seule, capacités, réseaux internes, isolation du worker (pas de base, pas d'egress, preuves en lecture seule, pas d'accès aux résultats), ACL Valkey par composant, authentification de l'API |
+| `scripts/e2e.sh` | Critères de sortie de la Phase 1, sur la stack démarrée, avec des données synthétiques |
+
+Les deux sont exécutés par la CI (job `deployment`) après une installation vierge.
 
 ## Rootless Docker / user namespaces
 

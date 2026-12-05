@@ -1,6 +1,6 @@
 # ADR-0006 : Stockage local et abstraction multi-backend
 
-- **Statut** : Acceptée
+- **Statut** : Acceptée, disposition v1 et écriture directe par les workers remplacées par [ADR-0015](0015-phase1-runtime-storage-and-messaging.md)
 - **Date** : 2026-12-05
 
 ## Contexte

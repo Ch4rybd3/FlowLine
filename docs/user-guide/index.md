@@ -1,12 +1,13 @@
 # Documentation utilisateur
 
-!!! warning "Phase 0"
-    FlowLine ne traite pas encore de preuves. Cette section couvre l'installation, la
-    configuration et la CLI disponibles. Les autres sujets seront documentés au fil des
-    phases : import d'archives et d'images, archives chiffrées, profils d'analyse,
-    consultation et export des résultats, structure des investigations, sauvegarde et
-    restauration, interface web, dépannage.
+!!! warning "Phase 1"
+    FlowLine gère des investigations, reçoit des preuves, vérifie leur intégrité et suit
+    des jobs de façon asynchrone. **Aucun moteur d'analyse forensic n'est encore
+    intégré** : un profil d'analyse qui en demande produit un job `partial` indiquant les
+    moteurs indisponibles. L'extraction des archives et l'inventaire arrivent en Phase 2.
 
 - [Installation](installation.md)
 - [Configuration](configuration.md) et sa [référence complète](configuration-reference.md)
+- [Utilisation](usage.md) : investigations, preuves, jobs, résultats
 - [CLI](cli.md)
+- [Interface web](web-ui.md)

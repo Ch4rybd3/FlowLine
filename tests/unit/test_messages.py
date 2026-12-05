@@ -21,7 +21,7 @@ def _dispatch(**overrides: object) -> TaskDispatchV1:
         task_id=uuid4(),
         attempt=1,
         engine_id="plaso",
-        input_keys=["cases/c/evidence/e/original"],
+        inputs=[{"storage_key": "evidence/c/e/original", "sha256": "a" * 64, "size_bytes": 1}],
         timeout_seconds=600,
     )
     data.update(overrides)
@@ -55,7 +55,32 @@ def test_secret_ref_must_be_opaque_handle() -> None:
 
 def test_traversal_in_input_key_rejected() -> None:
     with pytest.raises(ValueError):
-        _dispatch(input_keys=["cases/../../etc/passwd"])
+        _dispatch(
+            inputs=[
+                {"storage_key": "evidence/../../etc/passwd", "sha256": "a" * 64, "size_bytes": 1}
+            ]
+        )
+
+
+@pytest.mark.parametrize("path", ["../x", "/abs", "a//b", "a/./b", "", "a\\b", "a\x00b"])
+def test_output_paths_are_validated(path: str) -> None:
+    from flowline.core.messages import OutputDescriptor
+
+    with pytest.raises(ValueError):
+        OutputDescriptor(relative_path=path, size_bytes=1, sha256="a" * 64)
+
+
+def test_worker_messages_decode_by_type() -> None:
+    from flowline.core.messages import TaskStartedV1, WorkerHeartbeatV1, decode_worker_message
+
+    started = TaskStartedV1(
+        task_id=uuid4(), attempt=1, engine_id="x", engine_version=None, worker_id="w"
+    )
+    assert decode_worker_message(encode_message(started)) == started
+    hb = WorkerHeartbeatV1(worker_id="w", engines=[])
+    assert decode_worker_message(encode_message(hb)) == hb
+    with pytest.raises(InvalidInputError):
+        decode_worker_message(encode_message(_dispatch()))
 
 
 def test_oversized_message_rejected() -> None:

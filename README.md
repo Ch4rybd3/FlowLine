@@ -5,9 +5,11 @@ collectes, d'images disque et d'images mémoire, inventaire, sélection des mote
 asynchrone isolée et conservation des sorties natives avec leur provenance. Utilisable seul,
 via CLI et API REST. Une intégration à un outil de gestion de cas passera uniquement par l'API.
 
-> **État : Phase 0 (fondations).** Architecture, contrats, configuration validée, exécution
-> sûre des processus, déploiement de base durci. **Aucun moteur forensic n'est intégré et
-> aucune preuve ne peut encore être traitée.** Voir `docs/index.md` pour l'état détaillé.
+> **État : Phase 1 (core pipeline).** API authentifiée, persistance, orchestrateur, worker,
+> CLI et UI légère : investigations, dépôt de preuves, vérification d'intégrité, jobs
+> asynchrones, annulation, relance. **Aucun moteur d'analyse forensic n'est encore
+> intégré** (Phases 3 à 6), et l'extraction des archives arrive en Phase 2. Voir
+> `docs/index.md` pour l'état détaillé.
 
 ## Démarrage rapide
 
@@ -17,14 +19,18 @@ cd FlowLine
 cp .env.example .env
 ./install.sh
 docker compose up -d --wait
-curl http://127.0.0.1:8000/api/v1/health
+curl http://127.0.0.1:8000/api/v1/ready
 ./scripts/verify_deployment.sh
+# premier token administrateur (affiché une seule fois)
+docker compose exec -T api flowline admin token create --name admin --scope admin
 ```
+
+Interface web : <http://127.0.0.1:8000/ui/>. Documentation : `docs/user-guide/`.
 
 ## Développement
 
 ```bash
-uv sync --all-groups
+uv sync --all-groups --all-extras
 ./scripts/ci.sh            # lint, types, tests, configuration, documentation
 uv run mkdocs serve -a 127.0.0.1:8001   # documentation locale
 ```

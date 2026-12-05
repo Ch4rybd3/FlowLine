@@ -25,6 +25,9 @@ class ErrorCategory(StrEnum):
     STORAGE_ERROR = "storage_error"
     CONFIGURATION_ERROR = "configuration_error"
     INTERNAL_ERROR = "internal_error"
+    INTEGRITY_ERROR = "integrity_error"  # evidence hash differs from the recorded one
+    DEPENDENCY_FAILED = "dependency_failed"  # a prerequisite task did not succeed
+    INTERRUPTED = "interrupted"  # worker or message lost (restart, crash)
 
 
 class FlowLineError(Exception):
@@ -60,3 +63,11 @@ class StorageError(FlowLineError):
 
 class EngineUnavailableError(FlowLineError):
     category = ErrorCategory.ENGINE_UNAVAILABLE
+
+
+class NotFoundError(FlowLineError):
+    category = ErrorCategory.INVALID_INPUT
+
+
+class ConflictError(FlowLineError):
+    category = ErrorCategory.INVALID_INPUT

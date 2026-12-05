@@ -38,7 +38,7 @@ CASE_REFERENCE_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
 Sha256 = Annotated[str, StringConstraints(pattern=SHA256_PATTERN)]
 Identifier = Annotated[str, StringConstraints(pattern=IDENTIFIER_PATTERN)]
 CaseReference = Annotated[str, StringConstraints(pattern=CASE_REFERENCE_PATTERN)]
-_STORAGE_KEY_CHARS = re.compile(r"^[A-Za-z0-9._/-]{1,1024}$")
+_STORAGE_KEY_CHARS = re.compile(r"^[A-Za-z0-9._/ -]{1,1024}$")
 
 
 def validate_storage_key(value: str) -> str:
@@ -48,6 +48,8 @@ def validate_storage_key(value: str) -> str:
     parts = value.split("/")
     if value.startswith("/") or any(p in ("", ".", "..") for p in parts):
         raise ValueError("storage key must be relative and must not contain empty, '.' or '..'")
+    if any(p != p.strip() for p in parts):
+        raise ValueError("storage key segments must not start or end with a space")
     return value
 
 
@@ -161,7 +163,10 @@ class TaskAttempt(DomainModel):
     exit_code: int | None = None
     # Effective, already redacted invocation (argv without secrets).
     invocation: list[str] = Field(default_factory=list)
-    error: AttemptError | None = None
+    error: AttemptError | None = None  # primary error, also first of ``errors``
+    errors: list[AttemptError] = Field(default_factory=list)
+    stdout_truncated: bool = False
+    stderr_truncated: bool = False
     output_artifact_ids: list[UUID] = Field(default_factory=list)
 
 
@@ -171,12 +176,17 @@ class Task(DomainModel):
     id: UUID = Field(default_factory=uuid4)
     job_id: UUID
     engine_id: Identifier
+    worker: Identifier | None = None
     depends_on: list[UUID] = Field(default_factory=list)
     priority: Annotated[int, Field(ge=0, le=100)] = 50
+    input_evidence_ids: list[UUID] = Field(default_factory=list)
     input_artifact_ids: list[UUID] = Field(default_factory=list)
+    timeout_seconds: Annotated[int, Field(ge=10)] | None = None
+    created_at: datetime = Field(default_factory=utcnow)
     parameters: dict[str, str | int | float | bool] = Field(default_factory=dict)
     max_attempts: Annotated[int, Field(ge=1, le=10)] = 1
     status: RunStatus = RunStatus.PENDING
+    status_reason: Annotated[str, StringConstraints(max_length=2048)] = ""
     attempts: list[TaskAttempt] = Field(default_factory=list)
 
     @property
@@ -214,6 +224,22 @@ class Task(DomainModel):
         return attempt
 
 
+class PlanEntryStatus(StrEnum):
+    SCHEDULED = "scheduled"  # a task was created
+    UNAVAILABLE = "unavailable"  # engine declared but not enabled / not integrated
+    NOT_APPLICABLE = "not_applicable"  # nothing in the inventory for this engine
+
+
+class PlanEntry(DomainModel):
+    """One line of a job's execution plan: what was decided for an engine, and why."""
+
+    engine_id: Identifier
+    status: PlanEntryStatus
+    evidence_id: UUID | None = None
+    task_id: UUID | None = None
+    reason: Annotated[str, StringConstraints(max_length=512)] = ""
+
+
 class Job(DomainModel):
     """A processing request on one or more evidence items with a given profile."""
 
@@ -228,6 +254,8 @@ class Job(DomainModel):
     started_at: datetime | None = None
     finished_at: datetime | None = None
     requested_by: str | None = None
+    plan: list[PlanEntry] = Field(default_factory=list)
+    status_reason: Annotated[str, StringConstraints(max_length=2048)] = ""
 
 
 def is_safe_identifier(value: str) -> bool:

@@ -28,3 +28,15 @@ def test_every_config_field_has_a_description() -> None:
 
     for model in CONFIG_FILES.values():
         walk(model)
+
+
+def test_openapi_document_is_up_to_date() -> None:
+    import json
+
+    from flowline.api.app import openapi_schema
+
+    committed = (REPO_ROOT / "docs/api/openapi.json").read_text()
+    current = json.dumps(openapi_schema(), indent=2, ensure_ascii=False, sort_keys=True) + "\n"
+    assert committed == current, (
+        "OpenAPI document outdated: run `uv run python scripts/gen_openapi.py`"
+    )

@@ -15,3 +15,10 @@ def config_copy(tmp_path: Path) -> Path:
     target = tmp_path / "config"
     shutil.copytree(CONFIG_DIR, target)
     return target
+
+
+@pytest.fixture
+def platform(tmp_path: Path):  # type: ignore[no-untyped-def]
+    from tests.platform import build_platform
+
+    return build_platform(tmp_path / "data", CONFIG_DIR)

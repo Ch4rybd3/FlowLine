@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FlowLine</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header>
+    <h1>FlowLine</h1>
+    <nav>
+      <button type="button" data-view="cases">Investigations</button>
+      <button type="button" data-view="engines">Moteurs et workers</button>
+      <button type="button" data-view="settings">Paramètres</button>
+    </nav>
+    <div id="auth">
+      <label for="token">Token API</label>
+      <input id="token" type="password" autocomplete="off" placeholder="flt_…">
+      <button type="button" id="token-save">Connexion</button>
+      <button type="button" id="token-clear">Déconnexion</button>
+      <span id="identity"></span>
+    </div>
+  </header>
+  <p id="message" role="status"></p>
+  <main id="view"></main>
+  <footer>Interface de suivi. Les résultats sont des données non fiables : ils sont affichés comme du texte et téléchargés en pièce jointe, jamais exécutés.</footer>
+</body>
+</html>

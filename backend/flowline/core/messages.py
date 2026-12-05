@@ -3,15 +3,27 @@
 Messages are JSON only (never pickle), validated strictly on both sides, size
 capped, and never contain secret values: an archive password travels as an
 opaque, single-use ``secret_ref`` resolved by the ingestion worker only.
+
+Workers write their outputs to their staging area and report them as relative
+paths. The orchestrator (trusted) re-inventories and hashes them itself before
+storing them: the paths and hashes in a result message are claims, not facts.
 """
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    TypeAdapter,
+)
 
 from flowline.core.errors import InvalidInputError
 from flowline.core.models import AttemptError, Identifier, Sha256, StorageKey, utcnow
@@ -19,6 +31,23 @@ from flowline.core.models import AttemptError, Identifier, Sha256, StorageKey, u
 MAX_MESSAGE_BYTES = 256 * 1024
 
 SecretRef = Annotated[str, StringConstraints(pattern=r"^sec_[A-Za-z0-9_-]{32,64}$")]
+WorkerId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9._-]{1,128}$")]
+
+_REL_PATH = re.compile(r"^[A-Za-z0-9._/ -]{1,1024}$")
+
+
+def validate_relative_path(value: str) -> str:
+    parts = value.split("/")
+    if (
+        not _REL_PATH.fullmatch(value)
+        or value.startswith("/")
+        or any(p in ("", ".", "..") for p in parts)
+    ):
+        raise ValueError("invalid relative output path")
+    return value
+
+
+RelativePath = Annotated[str, AfterValidator(validate_relative_path)]
 
 
 class Message(BaseModel):
@@ -26,6 +55,14 @@ class Message(BaseModel):
 
     message_id: UUID = Field(default_factory=uuid4)
     issued_at: datetime = Field(default_factory=utcnow)
+
+
+class InputDescriptor(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    storage_key: StorageKey
+    sha256: Sha256
+    size_bytes: Annotated[int, Field(ge=0)]
 
 
 class TaskDispatchV1(Message):
@@ -38,16 +75,28 @@ class TaskDispatchV1(Message):
     task_id: UUID
     attempt: Annotated[int, Field(ge=1, le=10)]
     engine_id: Identifier
-    input_keys: Annotated[list[StorageKey], Field(min_length=1, max_length=10_000)]
+    inputs: Annotated[list[InputDescriptor], Field(min_length=1, max_length=10_000)]
     parameters: dict[Identifier, str | int | float | bool] = Field(default_factory=dict)
     timeout_seconds: Annotated[int, Field(ge=10, le=7 * 86400)]
     secret_ref: SecretRef | None = None
 
 
+class TaskStartedV1(Message):
+    """Worker -> orchestrator: the attempt has started on this worker."""
+
+    type: Literal["task.started"] = "task.started"
+    schema_version: Literal[1] = 1
+    task_id: UUID
+    attempt: Annotated[int, Field(ge=1, le=10)]
+    engine_id: Identifier
+    engine_version: str | None
+    worker_id: WorkerId
+
+
 class OutputDescriptor(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    storage_key: StorageKey
+    relative_path: RelativePath
     size_bytes: Annotated[int, Field(ge=0)]
     sha256: Sha256
 
@@ -65,10 +114,48 @@ class TaskResultV1(Message):
     exit_code: int | None
     started_at: datetime
     finished_at: datetime
-    invocation: list[str]  # redacted by the worker before sending
-    outputs: list[OutputDescriptor] = Field(default_factory=list)
-    errors: list[AttemptError] = Field(default_factory=list)
-    worker_id: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9._-]{1,128}$")]
+    invocation: Annotated[list[str], Field(max_length=4096)]  # redacted by the worker
+    outputs: Annotated[list[OutputDescriptor], Field(max_length=10_000)] = Field(
+        default_factory=list
+    )
+    errors: Annotated[list[AttemptError], Field(max_length=100)] = Field(default_factory=list)
+    stdout_truncated: bool = False
+    stderr_truncated: bool = False
+    worker_id: WorkerId
+
+
+class EngineHealthV1(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    engine_id: Identifier
+    available: bool
+    version: Annotated[str, StringConstraints(max_length=256)] | None
+    detail: Annotated[str, StringConstraints(max_length=1024)] = ""
+
+
+class RunningAttemptV1(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    task_id: UUID
+    attempt: Annotated[int, Field(ge=1, le=10)]
+
+
+class WorkerHeartbeatV1(Message):
+    """Worker -> orchestrator: liveness, engine health and attempts in progress."""
+
+    type: Literal["worker.heartbeat"] = "worker.heartbeat"
+    schema_version: Literal[1] = 1
+    worker_id: WorkerId
+    engines: Annotated[list[EngineHealthV1], Field(max_length=64)]
+    running: Annotated[list[RunningAttemptV1], Field(max_length=64)] = Field(default_factory=list)
+
+
+WorkerMessage = Annotated[
+    TaskStartedV1 | TaskResultV1 | WorkerHeartbeatV1, Field(discriminator="type")
+]
+_WORKER_MESSAGE_ADAPTER: TypeAdapter[TaskStartedV1 | TaskResultV1 | WorkerHeartbeatV1] = (
+    TypeAdapter(WorkerMessage)  # type: ignore[arg-type]
+)
 
 
 def decode_message[M: Message](raw: bytes, model: type[M]) -> M:
@@ -79,6 +166,15 @@ def decode_message[M: Message](raw: bytes, model: type[M]) -> M:
         return model.model_validate_json(raw)
     except ValueError as exc:
         raise InvalidInputError(f"invalid {model.__name__} message: {exc}") from exc
+
+
+def decode_worker_message(raw: bytes) -> TaskStartedV1 | TaskResultV1 | WorkerHeartbeatV1:
+    if len(raw) > MAX_MESSAGE_BYTES:
+        raise InvalidInputError(f"message too large ({len(raw)} bytes)")
+    try:
+        return _WORKER_MESSAGE_ADAPTER.validate_json(raw)
+    except ValueError as exc:
+        raise InvalidInputError(f"invalid worker message: {exc}") from exc
 
 
 def encode_message(message: Message) -> bytes:
