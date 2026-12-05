@@ -11,7 +11,6 @@ storing them: the paths and hashes in a result message are claims, not facts.
 
 from __future__ import annotations
 
-import re
 from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
@@ -26,25 +25,27 @@ from pydantic import (
 )
 
 from flowline.core.errors import InvalidInputError
-from flowline.core.models import AttemptError, Identifier, Sha256, StorageKey, utcnow
+from flowline.core.models import (
+    AttemptError,
+    Identifier,
+    Sha256,
+    StorageKey,
+    utcnow,
+    validate_storage_key,
+)
 
 MAX_MESSAGE_BYTES = 256 * 1024
 
 SecretRef = Annotated[str, StringConstraints(pattern=r"^sec_[A-Za-z0-9_-]{32,64}$")]
 WorkerId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9._-]{1,128}$")]
 
-_REL_PATH = re.compile(r"^[A-Za-z0-9._/ -]{1,1024}$")
-
 
 def validate_relative_path(value: str) -> str:
-    parts = value.split("/")
-    if (
-        not _REL_PATH.fullmatch(value)
-        or value.startswith("/")
-        or any(p in ("", ".", "..") for p in parts)
-    ):
-        raise ValueError("invalid relative output path")
-    return value
+    """Relative output path: same rules as a storage key (no traversal, safe components)."""
+    try:
+        return validate_storage_key(value)
+    except ValueError as exc:
+        raise ValueError(f"invalid relative output path: {exc}") from exc
 
 
 RelativePath = Annotated[str, AfterValidator(validate_relative_path)]
@@ -63,6 +64,11 @@ class InputDescriptor(BaseModel):
     storage_key: StorageKey
     sha256: Sha256
     size_bytes: Annotated[int, Field(ge=0)]
+    # Generic evidence metadata (never used as a path).
+    display_name: Annotated[str, StringConstraints(max_length=1024)] | None = None
+    declared_kind: Literal["archive", "compressed_stream", "disk_image", "memory_image"] | None = (
+        None
+    )
 
 
 class TaskDispatchV1(Message):
@@ -93,12 +99,27 @@ class TaskStartedV1(Message):
     worker_id: WorkerId
 
 
+OutputRole = Literal["native", "extraction"]
+
+
 class OutputDescriptor(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     relative_path: RelativePath
     size_bytes: Annotated[int, Field(ge=0)]
     sha256: Sha256
+    role: OutputRole = "native"
+
+
+class OutputTreeDescriptor(BaseModel):
+    """A directory of outputs (extracted files) walked and hashed by the orchestrator."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    relative_dir: RelativePath
+    role: OutputRole
+    file_count: Annotated[int, Field(ge=0)]
+    total_bytes: Annotated[int, Field(ge=0)]
 
 
 class TaskResultV1(Message):
@@ -116,6 +137,9 @@ class TaskResultV1(Message):
     finished_at: datetime
     invocation: Annotated[list[str], Field(max_length=4096)]  # redacted by the worker
     outputs: Annotated[list[OutputDescriptor], Field(max_length=10_000)] = Field(
+        default_factory=list
+    )
+    output_trees: Annotated[list[OutputTreeDescriptor], Field(max_length=16)] = Field(
         default_factory=list
     )
     errors: Annotated[list[AttemptError], Field(max_length=100)] = Field(default_factory=list)

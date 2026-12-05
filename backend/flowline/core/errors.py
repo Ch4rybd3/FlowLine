@@ -71,3 +71,11 @@ class NotFoundError(FlowLineError):
 
 class ConflictError(FlowLineError):
     category = ErrorCategory.INVALID_INPUT
+
+
+class MissingSecretError(FlowLineError):
+    category = ErrorCategory.MISSING_SECRET
+
+
+class WrongSecretError(FlowLineError):
+    category = ErrorCategory.WRONG_SECRET

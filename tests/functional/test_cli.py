@@ -52,14 +52,10 @@ def test_full_cli_workflow(cli_env: Platform, tmp_path: Path) -> None:
     assert out["sha256"] == hashlib.sha256(b"cli evidence").hexdigest()
     job = json.loads(
         invoke(
-            "job", "create", case["id"], "--evidence", out["id"], "--profile", "integrity", "--json"
+            "job", "create", case["id"], "--evidence", out["id"], "--profile", "inventory", "--json"
         )
     )
-    worker = cli_env.make_worker()
-    for _ in range(4):
-        cli_env.orchestrator.tick()
-        worker.tick()
-    cli_env.orchestrator.tick()
+    cli_env.run()  # orchestrator, worker_core and worker_ingest
     assert "succeeded" in invoke("job", "show", job["id"])
     watch = runner.invoke(cli.app, ["job", "watch", job["id"]])
     assert watch.exit_code == 0 and "succeeded" in watch.output
@@ -80,7 +76,7 @@ def test_cancel_and_errors(cli_env: Platform, tmp_path: Path) -> None:
     ev = json.loads(invoke("evidence", "upload", case["id"], str(sample), "--json"))
     job = json.loads(
         invoke(
-            "job", "create", case["id"], "--evidence", ev["id"], "--profile", "integrity", "--json"
+            "job", "create", case["id"], "--evidence", ev["id"], "--profile", "inventory", "--json"
         )
     )
     assert "cancelled" in invoke("job", "cancel", job["id"])
@@ -111,3 +107,66 @@ def test_no_command_accepts_a_token_argument() -> None:
             walk(sub)
 
     walk(command)
+
+
+def test_archive_password_file_and_inventory(cli_env: Platform, tmp_path: Path) -> None:
+    """SYNTHETIC encrypted archive, password given through a 0600 file."""
+    from tests.fixtures import archives as fx
+
+    case = json.loads(invoke("case", "create", "CLI-3", "--title", "t", "--json"))
+    archive = fx.aes_zip(
+        tmp_path / "enc.zip", {"Logs/Security.evtx": b"ElfFile\x00" + b"\x00" * 64}
+    )
+    ev = json.loads(
+        invoke("evidence", "upload", case["id"], str(archive), "--kind", "archive", "--json")
+    )
+    assert ev["declared_kind"] == "archive"
+
+    loose = tmp_path / "loose.pw"
+    loose.write_text(fx.PASSWORD + "\n")
+    loose.chmod(0o644)
+    refused = runner.invoke(
+        cli.app,
+        [
+            "job",
+            "create",
+            case["id"],
+            "--evidence",
+            ev["id"],
+            "--profile",
+            "inventory",
+            "--password-file",
+            f"{ev['id']}={loose}",
+        ],
+    )
+    assert refused.exit_code == 1 and "owner only" in refused.output
+    assert fx.PASSWORD not in refused.output
+
+    good = tmp_path / "good.pw"
+    good.write_text(fx.PASSWORD + "\n")
+    good.chmod(0o600)
+    out = invoke(
+        "job",
+        "create",
+        case["id"],
+        "--evidence",
+        ev["id"],
+        "--profile",
+        "inventory",
+        "--password-file",
+        f"{ev['id']}={good}",
+    )
+    assert fx.PASSWORD not in out
+    cli_env.run()
+    shown = invoke("evidence", "show", ev["id"])
+    assert "windows_evtx: 1" in shown and "encrypted" in shown
+    inventory = invoke("evidence", "inventory", ev["id"])
+    assert "Logs/Security.evtx" in inventory and "1 of 1 entries" in inventory
+
+
+def test_password_prompt_needs_a_terminal(cli_env: Platform) -> None:
+    result = runner.invoke(
+        cli.app,
+        ["job", "create", "c", "--evidence", "e", "--password-for", "e"],
+    )
+    assert result.exit_code == 1 and "--password-file" in result.output

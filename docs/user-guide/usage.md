@@ -8,7 +8,8 @@
 | Preuve | Fichier déposé, conservé tel quel, **en lecture seule**, avec sa taille et son SHA-256. Le nom d'origine n'est conservé que pour l'affichage. |
 | Profil | Liste versionnée de moteurs à appliquer (`config/profiles.yaml`). La version utilisée est enregistrée dans le job. |
 | Job | Application d'un profil à une ou plusieurs preuves d'une investigation |
-| Plan | Décision de l'orchestrateur pour chaque moteur : planifié, ou indisponible avec la raison |
+| Plan | Décision de l'orchestrateur pour chaque moteur : planifié, non applicable (aucun artefact concerné dans l'inventaire) ou indisponible, avec la raison |
+| Inventaire | Liste des fichiers d'une preuve (entrées d'archive), avec empreinte, famille d'artefacts et statut. Voir [Archives et inventaire](archives.md). |
 | Tâche / tentative | Exécution d'un moteur sur une preuve. Chaque (re)lancement est une nouvelle tentative ; les précédentes restent consultables. |
 | Artefact | Objet produit et conservé : sortie native, log. Il porte son SHA-256 et sa provenance (tâche, tentative, moteur, version). |
 
@@ -16,28 +17,34 @@
 
 1. Créer une investigation.
 2. Téléverser les preuves. Le SHA-256 est calculé à la réception ; la CLI le compare à
-   celui calculé localement.
-3. Créer un job avec un profil.
+   celui calculé localement. Le type de preuve peut être déclaré (facultatif).
+3. Créer un job avec un profil, et le mot de passe des archives chiffrées s'il y en a.
 4. Suivre son état : `pending` → `queued` → `running` → état final.
 5. Consulter le plan, les tentatives et leurs erreurs ; télécharger les artefacts.
 
-Pour chaque preuve, le job commence par la **vérification d'intégrité** (`integrity_check`).
-Les moteurs du profil n'interviennent qu'ensuite : si la preuve a été altérée depuis son
-dépôt, le job échoue avec `integrity_error`.
+Pour chaque preuve, le job commence par deux **pré-tâches** enchaînées :
+
+1. la **vérification d'intégrité** (`integrity_check`) : si la preuve a été altérée depuis
+   son dépôt, la suite n'est pas exécutée (`integrity_error`) ;
+2. l'**identification et l'extraction** (`ingest`) : le format est détecté depuis le
+   contenu, les archives sont extraites de façon sûre et l'inventaire est dressé.
+
+Les moteurs du profil sont ensuite planifiés **d'après l'inventaire** : un moteur n'est
+lancé que si la preuve contient des artefacts qu'il sait traiter.
 
 ## Profils disponibles
 
 | Profil | Effet actuel |
 |---|---|
-| `integrity` | Vérification d'intégrité seule. Le job peut être `succeeded`. |
-| `standard`, `timeline`, `windows_full`, `memory`, `browser` | Vérification d'intégrité, puis moteurs encore non intégrés : le job se termine en `partial`, avec la liste des moteurs indisponibles. |
+| `inventory` | Pré-tâches seules : intégrité, identification, extraction et inventaire. Le job peut être `succeeded`. |
+| `standard`, `timeline`, `windows_full`, `memory`, `browser` | Pré-tâches, puis moteurs encore non intégrés. Si l'inventaire contient des artefacts qu'ils auraient traités, le job se termine en `partial` (« engine disabled », avec les familles concernées) ; sinon ces moteurs sont `not_applicable`. |
 
 ## États finaux
 
 | État | Signification |
 |---|---|
 | `succeeded` | Tout ce qui était prévu a été exécuté avec succès |
-| `partial` | Une partie seulement : échec d'un moteur, ou moteurs indisponibles. La raison est indiquée. |
+| `partial` | Une partie seulement : échec d'un moteur, moteurs indisponibles pour des artefacts présents, entrée d'archive refusée ou limite atteinte. La raison est indiquée. |
 | `failed` | Aucun résultat exploitable. Les tentatives portent l'erreur typée. |
 | `cancelled` | Annulé à la demande |
 | `timed_out` | Délai dépassé |
@@ -63,4 +70,7 @@ Un résultat partiel n'est **jamais** présenté comme complet.
 | `interrupted` | Worker ou message perdu (redémarrage, crash) | Relancer le job |
 | `dependency_failed` | Une tâche préalable (par exemple l'intégrité) a échoué | Corriger la cause, puis relancer |
 | `timeout` | Délai `security.process.default_timeout_seconds` dépassé | Augmenter le délai du moteur si c'est justifié |
-| `security_limit` | Une limite de sécurité a été atteinte (taille, fichier non régulier dans les sorties…) | Voir le message ; ne pas désactiver la limite sans analyse |
+| `security_limit` | Une limite de sécurité a été atteinte (taille, ratio de compression, nombre d'entrées, chemin refusé, fichier non régulier dans les sorties…) | Voir le message ; ne pas désactiver la limite sans analyse |
+| `missing_secret` | Archive chiffrée sans mot de passe, ou mot de passe expiré dans la file | Relancer le job en fournissant le mot de passe |
+| `wrong_secret` | Mot de passe d'archive erroné | Relancer le job avec le bon mot de passe |
+| `unsupported_format` | Format reconnu mais non pris en charge par l'extraction | Voir [Archives et inventaire](archives.md) |

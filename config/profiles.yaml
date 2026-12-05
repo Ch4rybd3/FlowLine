@@ -3,9 +3,9 @@
 # skipped and reported as unavailable in the execution plan.
 schema_version: 1
 profiles:
-  - id: integrity
+  - id: inventory
     version: "1"
-    description: Evidence integrity verification only (pre-tasks, no analysis engine)
+    description: Integrity verification, identification, extraction and inventory only (pre-tasks, no analysis engine)
     engines: []
   - id: standard
     version: "1"

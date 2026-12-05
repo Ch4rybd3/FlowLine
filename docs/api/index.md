@@ -64,17 +64,21 @@ secret.
 | `POST /cases` | write | Créer une investigation |
 | `GET /cases` | read | Lister (paginé) |
 | `GET /cases/{case_id}` | read | Détail |
-| `POST /cases/{case_id}/evidence?filename=…` | write | Téléverser une preuve (corps brut `application/octet-stream`) |
+| `POST /cases/{case_id}/evidence?filename=…[&kind=…]` | write | Téléverser une preuve (corps brut `application/octet-stream`), type déclaré facultatif |
 | `GET /cases/{case_id}/evidence` | read | Lister les preuves |
 | `GET /evidence/{evidence_id}` | read | Détail d'une preuve |
-| `POST /cases/{case_id}/jobs` | write | Créer un job (preuves et profil) |
+| `POST /cases/{case_id}/jobs` | write | Créer un job (preuves, profil, mots de passe d'archive facultatifs) |
 | `GET /cases/{case_id}/jobs` | read | Lister les jobs |
 | `GET /jobs/{job_id}` | read | Job, plan, tâches et tentatives |
 | `POST /jobs/{job_id}/cancel` | write | Demander l'annulation |
-| `POST /jobs/{job_id}/retry` | write | Relancer les tâches en échec d'un job terminé |
+| `POST /jobs/{job_id}/retry` | write | Relancer les tâches en échec d'un job terminé (corps facultatif : `archive_passwords`) |
 | `GET /jobs/{job_id}/artifacts` | read | Artefacts produits (sorties natives, logs) |
 | `GET /artifacts/{artifact_id}` | read | Métadonnées et provenance |
 | `GET /artifacts/{artifact_id}/content` | read | Téléchargement, toujours en pièce jointe |
+| `GET /evidence/{evidence_id}/extractions` | read | Extractions de la preuve (une par tentative de `ingest`), la plus récente d'abord |
+| `GET /evidence/{evidence_id}/inventory` | read | Inventaire de la dernière extraction (ou `?extraction_id=`), filtres `family`, `status`, `unrecognized`, paginé |
+| `POST /extractions/{extraction_id}/purge` | admin | Supprimer les fichiers extraits d'un job terminé (`409` sinon) ; inventaire et empreintes conservés ; tracé dans l'audit |
+| `GET /inventory/{item_id}/content` | read | Téléchargement d'un fichier extrait, toujours en pièce jointe ; `404` s'il a été supprimé par la rétention |
 | `GET /engines` | read | Moteurs déclarés, état rapporté par les workers en ligne, workers |
 | `GET /profiles` | read | Profils d'analyse et leur version |
 | `POST /tokens`, `GET /tokens`, `POST /tokens/{id}/revoke` | admin | Gestion des tokens |
@@ -83,8 +87,8 @@ secret.
 Pagination : `?limit=` (plafonné à `security.api.max_page_size`) et `?offset=`. Réponse :
 `{"items": [...], "total": n, "limit": l, "offset": o}`.
 
-**Pas encore disponible** : la consultation de l'inventaire d'une preuve (`inventory/`)
-arrive avec l'ingestion en Phase 2.
+Le code `503` est aussi renvoyé quand la file est indisponible lors de l'enregistrement d'un
+mot de passe d'archive : le job n'est alors pas créé.
 
 ## Exemples
 
@@ -127,19 +131,50 @@ curl -sS "${H[@]}" -H 'Content-Type: application/octet-stream' \
  "sha256": "9f86d081…", "storage_key": "evidence/5b0e…/e41a…/original", "...": "..."}
 ```
 
-`kind` vaut `unknown` tant que la détection de format (Phase 2) n'existe pas.
+`kind` (type détecté) vaut `unknown` jusqu'à l'exécution de la pré-tâche `ingest`, qui le
+détermine depuis le contenu, avec `detected_format`, `encrypted` et `format_mismatch`.
+`declared_kind` reprend le paramètre `kind` du téléversement, s'il a été donné.
+
+### Archive chiffrée
+
+Le mot de passe est donné par preuve dans le corps de la requête, jamais dans l'URL. Il est
+remplacé immédiatement par une référence à usage unique ; il n'est jamais enregistré ni
+renvoyé (voir [Archives et inventaire](../user-guide/archives.md)).
+
+```bash
+umask 077
+python3 -c 'import getpass, json, sys; json.dump({"evidence_ids": [sys.argv[1]], "profile": "inventory",
+  "archive_passwords": {sys.argv[1]: getpass.getpass()}}, open("job.json", "w"))' e41a…
+curl -sS "${H[@]}" -H 'Content-Type: application/json' --data-binary @job.json "$API/cases/5b0e…/jobs"
+rm -f job.json
+```
+
+### Inventaire
+
+```bash
+curl -sS "${H[@]}" "$API/evidence/e41a…/inventory?unrecognized=true&limit=50"
+```
+
+```json
+{"extraction": {"status": "success", "detected_format": "zip", "files_stored": 1842,
+  "unrecognized_files": 311, "family_counts": {"windows_evtx": 143, "windows_registry_hive": 12},
+  "content_available": true, "...": "..."},
+ "items": [{"id": 9, "path": "C/Users/u/notes.txt", "status": "extracted", "families": [],
+   "unrecognized": true, "sha256": "…", "...": "..."}],
+ "total": 311, "limit": 50, "offset": 0}
+```
 
 ### Lancer un job et suivre son état
 
 ```bash
 curl -sS "${H[@]}" -H 'Content-Type: application/json' \
-  -d '{"evidence_ids": ["e41a…"], "profile": "integrity"}' "$API/cases/5b0e…/jobs"
+  -d '{"evidence_ids": ["e41a…"], "profile": "inventory"}' "$API/cases/5b0e…/jobs"
 curl -sS "${H[@]}" "$API/jobs/<job_id>"
 ```
 
 ```json
 {
-  "job": {"id": "…", "status": "succeeded", "status_reason": "", "profile": "integrity",
+  "job": {"id": "…", "status": "succeeded", "status_reason": "", "profile": "inventory",
           "profile_version": "1",
           "plan": [{"engine_id": "integrity_check", "status": "scheduled",
                     "evidence_id": "e41a…", "task_id": "…", "reason": ""}]},

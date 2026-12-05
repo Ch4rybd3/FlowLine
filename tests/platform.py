@@ -41,19 +41,35 @@ class Platform:
         return {"Authorization": f"Bearer {token or self.admin_token}"}
 
     def make_worker(
-        self, worker: str = "worker_core", consumer: str = "worker_core-1"
+        self, worker: str = "worker_core", consumer: str | None = None
     ) -> WorkerRuntime:
+        secret_dir = None
+        if worker == "worker_ingest":
+            secret_dir = self.root / "secrets-tmpfs"
+            secret_dir.mkdir(mode=0o700, exist_ok=True)
+        (self.root / "staging" / worker).mkdir(parents=True, exist_ok=True)
         return WorkerRuntime(
             worker=worker,
-            consumer=consumer,
+            consumer=consumer or f"{worker}-1",
+            secret_dir=secret_dir,
             transport=self.transport,
-            adapters=adapters_for(worker),
+            adapters=adapters_for(worker, self.config),
             store_root=self.root / "store",
             staging_root=self.root / "staging" / worker,
             runner=ProcessRunner(kill_grace_seconds=1, max_stream_bytes=1024 * 1024),
             limits=ResourceLimits(max_memory_bytes=1024**3),
             heartbeat_seconds=0,
         )
+
+    def run(self, *workers: WorkerRuntime, rounds: int = 6) -> None:
+        """Drive orchestrator and workers (worker_core and worker_ingest by default)."""
+        if not workers:
+            workers = (self.make_worker(), self.make_worker("worker_ingest"))
+        for _ in range(rounds):
+            self.orchestrator.tick()
+            for worker in workers:
+                worker.tick()
+        self.orchestrator.tick()
 
     def token(self, *scopes: Scope) -> str:
         with transaction(self.ctx.sessions) as s:
@@ -79,7 +95,7 @@ class Platform:
         assert r.status_code == 201, r.text
         return r.json()  # type: ignore[no-any-return]
 
-    def create_job(self, case_id: str, evidence_ids: list[str], profile: str = "integrity") -> str:
+    def create_job(self, case_id: str, evidence_ids: list[str], profile: str = "inventory") -> str:
         r = self.client.post(
             f"/api/v1/cases/{case_id}/jobs",
             json={"evidence_ids": evidence_ids, "profile": profile},

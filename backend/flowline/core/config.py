@@ -85,9 +85,10 @@ class PipelineConfig(ConfigModel):
     retry: RetryConfig = Field(default_factory=RetryConfig)
     default_priority: int = Field(50, ge=0, le=100, description="Default job priority.")
     pre_tasks: list[EngineId] = Field(
-        default_factory=lambda: ["integrity_check"],
-        description="Engines run on every evidence item before the profile engines. Profile "
-        "tasks of an evidence item depend on them.",
+        default_factory=lambda: ["integrity_check", "ingest"],
+        description="Engines run on every evidence item, one after the other in this order, "
+        "before the profile engines. Analysis of an evidence item is planned once they are "
+        "finished, from the inventory they produced.",
     )
     poll_interval_seconds: float = Field(
         1.0, ge=0.1, le=60, description="Orchestrator scheduling loop interval."
@@ -295,6 +296,9 @@ class StorageConfig(ConfigModel):
 # --------------------------------------------------------------------------- engines.yaml
 
 
+OutputRole = Literal["native", "extraction"]
+
+
 class IntegrationStatus(StrEnum):
     PLANNED = "planned"  # declared for planning only, no adapter
     EXPERIMENTAL = "experimental"  # adapter exists, not validated on reference data
@@ -317,6 +321,22 @@ class EngineConfig(ConfigModel):
     )
     timeout_seconds: int | None = Field(
         None, ge=10, le=7 * 86400, description="Engine timeout; overrides the default."
+    )
+    produces: list[OutputRole] = Field(
+        default_factory=lambda: list[OutputRole](["native"]),
+        description="Output roles the engine may produce. 'extraction' (files extracted from "
+        "evidence, stored under extracted/) is accepted only from engines declaring it.",
+        json_schema_extra=_sec(
+            "Output trees of an undeclared role are refused by the orchestrator."
+        ),
+    )
+    accepts_secrets: bool = Field(
+        False,
+        description="Whether the engine receives the archive password given for an evidence "
+        "item (single-use, through a private temporary file).",
+        json_schema_extra=_sec(
+            "Only the engine that opens archives needs it; no other engine ever receives it."
+        ),
     )
     network_access: Literal[False] = Field(
         False,

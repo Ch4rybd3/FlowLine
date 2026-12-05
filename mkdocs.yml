@@ -61,15 +61,19 @@ nav:
           - decisions/0014-no-custom-parsers.md
           - decisions/0015-phase1-runtime-storage-and-messaging.md
           - decisions/0016-api-authentication.md
+          - decisions/0017-ingestion-and-two-stage-planning.md
+          - decisions/0018-trusted-import-from-staging.md
   - Documentation utilisateur:
       - user-guide/index.md
       - Installation: user-guide/installation.md
       - Configuration: user-guide/configuration.md
       - Référence de configuration: user-guide/configuration-reference.md
       - Utilisation: user-guide/usage.md
+      - Archives et inventaire: user-guide/archives.md
       - CLI: user-guide/cli.md
       - Interface web: user-guide/web-ui.md
   - Référence des outils:
       - engines/index.md
       - integrity_check: engines/integrity_check.md
+      - ingest: engines/ingest.md
       - Modèle de fiche: engines/template.md

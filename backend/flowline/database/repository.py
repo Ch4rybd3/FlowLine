@@ -48,6 +48,8 @@ from flowline.database.tables import (
     AuditEventRow,
     CaseRow,
     EvidenceRow,
+    ExtractionRow,
+    InventoryItemRow,
     JobEvidenceRow,
     JobRow,
     TaskAttemptRow,
@@ -89,6 +91,7 @@ def evidence_from_row(row: EvidenceRow) -> Evidence:
         case_id=row.case_id,
         original_filename=row.original_filename,
         kind=EvidenceKind(row.kind),
+        declared_kind=EvidenceKind(row.declared_kind) if row.declared_kind else None,
         declared_extension=row.declared_extension,
         detected_format=row.detected_format,
         format_mismatch=row.format_mismatch,
@@ -258,6 +261,7 @@ class Repository:
                 case_id=evidence.case_id,
                 original_filename=evidence.original_filename,
                 kind=evidence.kind.value,
+                declared_kind=evidence.declared_kind.value if evidence.declared_kind else None,
                 declared_extension=evidence.declared_extension,
                 detected_format=evidence.detected_format,
                 format_mismatch=evidence.format_mismatch,
@@ -393,6 +397,16 @@ class Repository:
             if unavailable:
                 parts.append("engines unavailable: " + ", ".join(unavailable))
             reason = "; ".join(parts)
+        if status in TERMINAL_STATUSES and any(
+            not link.analysis_planned for link in job.evidence_links
+        ):
+            # Pre-tasks are done but the analysis of some evidence is not planned yet.
+            status = (
+                RunStatus.CANCEL_REQUESTED
+                if job.status == RunStatus.CANCEL_REQUESTED.value
+                else RunStatus.RUNNING
+            )
+            reason = ""
         job.status = status.value
         job.status_reason = reason
         if status not in (RunStatus.PENDING, RunStatus.QUEUED) and job.started_at is None:
@@ -401,6 +415,32 @@ class Repository:
             job.finished_at = job.finished_at or now()
         else:
             job.finished_at = None
+
+    def set_secret_refs(self, job_id: UUID, refs: dict[UUID, str]) -> None:
+        """Attach single-use secret references to the evidence links of a new job."""
+        job = self._job_row(job_id, lock=True)
+        links = {link.evidence_id: link for link in job.evidence_links}
+        for evidence_id, ref in refs.items():
+            if evidence_id not in links:
+                raise InvalidInputError(
+                    f"archive password for evidence {evidence_id} not in the job"
+                )
+            links[evidence_id].secret_ref = ref
+
+    def take_secret_refs(self, job_id: UUID) -> list[str]:
+        """Detach the secret references not yet consumed (cancelled job): the caller
+        deletes the secrets from the queue."""
+        job = self._job_row(job_id, lock=True)
+        refs: list[str] = []
+        for link in job.evidence_links:
+            if link.secret_ref:
+                refs.append(link.secret_ref)
+                link.secret_ref = None
+        for task in job.tasks:
+            if task.secret_ref:
+                refs.append(task.secret_ref)
+                task.secret_ref = None
+        return refs
 
     def request_cancel_job(self, job_id: UUID) -> Job:
         job = self._job_row(job_id, lock=True)
@@ -426,8 +466,19 @@ class Repository:
         self.refresh_job_status(job)
         return job_from_row(job)
 
-    def retry_job(self, job_id: UUID) -> tuple[Job, list[UUID], list[str]]:
-        """Re-queue every retryable task. Returns the job, retried task ids, refusals."""
+    def retry_job(
+        self,
+        job_id: UUID,
+        pre_tasks: frozenset[str] = frozenset(),
+        secret_engines: frozenset[str] = frozenset(),
+        secret_refs: dict[UUID, str] | None = None,
+    ) -> tuple[Job, list[UUID], list[str]]:
+        """Re-queue every retryable task. Returns the job, retried task ids, refusals.
+
+        When a pre-task of an evidence item is retried, the analysis of that item is
+        planned again once its pre-tasks are finished. ``secret_refs`` gives a new
+        archive password (reference) per evidence item, attached to its retried task
+        of an engine in ``secret_engines``."""
         job = self._job_row(job_id, lock=True)
         if RunStatus(job.status) not in TERMINAL_STATUSES:
             raise ConflictError("only a finished job can be retried")
@@ -446,6 +497,28 @@ class Repository:
             retried.append(task.id)
         if not retried:
             raise ConflictError("nothing to retry: " + ("; ".join(refused) or "no failed task"))
+        by_id = {t.id: t for t in job.tasks}
+        retried_pre = {
+            UUID(by_id[t].input_evidence_ids[0])
+            for t in retried
+            if by_id[t].engine_id in pre_tasks and by_id[t].input_evidence_ids
+        }
+        for link in job.evidence_links:
+            if link.evidence_id in retried_pre:
+                link.analysis_planned = False
+        for evidence_id, ref in (secret_refs or {}).items():
+            targets = [
+                by_id[t]
+                for t in retried
+                if by_id[t].engine_id in secret_engines
+                and by_id[t].input_evidence_ids == [str(evidence_id)]
+            ]
+            if not targets:
+                raise InvalidInputError(
+                    f"archive password for evidence {evidence_id}: its extraction is not retried"
+                )
+            for task in targets:
+                task.secret_ref = ref
         self.refresh_job_status(job)
         return job_from_row(job), retried, refused
 
@@ -479,6 +552,68 @@ class Repository:
         if row is None:
             raise NotFoundError("artifact not found")
         return artifact_from_row(row)
+
+    # ---- extractions and inventory ---------------------------------------------------
+
+    def list_extractions(self, evidence_id: UUID) -> list[ExtractionRow]:
+        self.get_evidence(evidence_id)
+        stmt = (
+            select(ExtractionRow)
+            .where(ExtractionRow.evidence_id == evidence_id)
+            .order_by(ExtractionRow.created_at.desc())
+        )
+        return list(self.s.scalars(stmt))
+
+    def list_inventory(
+        self,
+        evidence_id: UUID,
+        *,
+        extraction_id: UUID | None,
+        family: str | None,
+        status: str | None,
+        unrecognized: bool | None,
+        limit: int,
+        offset: int,
+    ) -> tuple[ExtractionRow | None, list[InventoryItemRow], int]:
+        """Inventory of one extraction (the latest one by default), filtered."""
+        extractions = self.list_extractions(evidence_id)
+        if extraction_id is not None:
+            extractions = [e for e in extractions if e.id == extraction_id]
+            if not extractions:
+                raise NotFoundError("extraction not found for this evidence")
+        if not extractions:
+            return None, [], 0
+        extraction = extractions[0]
+        base = select(InventoryItemRow).where(InventoryItemRow.extraction_id == extraction.id)
+        if family is not None:
+            base = base.where(InventoryItemRow.family_tags.contains(f"|{family}|", autoescape=True))
+        if status is not None:
+            base = base.where(InventoryItemRow.status == status)
+        if unrecognized is not None:
+            base = base.where(InventoryItemRow.unrecognized.is_(unrecognized))
+        total = self.s.scalar(select(func.count()).select_from(base.subquery())) or 0
+        rows = self.s.scalars(base.order_by(InventoryItemRow.id).limit(limit).offset(offset))
+        return extraction, list(rows), total
+
+    def get_extraction_for_purge(self, extraction_id: UUID) -> ExtractionRow:
+        """Lock an extraction whose extracted files may be removed: its job must be
+        finished (no task may still read the files)."""
+        row = self.s.get(ExtractionRow, extraction_id, with_for_update=True)
+        if row is None:
+            raise NotFoundError("extraction not found")
+        job = self._job_row(row.job_id)
+        if RunStatus(job.status) not in TERMINAL_STATUSES:
+            raise ConflictError(f"job not finished ({job.status}): extracted files are in use")
+        return row
+
+    def get_inventory_item(self, item_id: int) -> tuple[InventoryItemRow, ExtractionRow]:
+        row = self.s.get(InventoryItemRow, item_id)
+        if row is None:
+            raise NotFoundError("inventory item not found")
+        extraction = self.s.get(ExtractionRow, row.extraction_id)
+        if extraction is None:
+            raise NotFoundError("extraction not found")
+        return row, extraction
 
     def list_job_artifacts(self, job_id: UUID) -> list[Artifact]:
         self._job_row(job_id)

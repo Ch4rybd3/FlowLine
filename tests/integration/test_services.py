@@ -145,10 +145,63 @@ def test_postgres_full_pipeline(pg_engine, tmp_path: Path) -> None:  # type: ign
     case_id = platform.create_case()
     evidence = platform.upload(case_id, b"synthetic content on postgres")
     job_id = platform.create_job(case_id, [evidence["id"]])
-    worker = platform.make_worker()
-    for _ in range(5):
-        platform.orchestrator.tick()
-        worker.tick()
-    platform.orchestrator.tick()
+    platform.run()
     assert platform.job(job_id)["job"]["status"] == "succeeded"
     assert make_session_factory(pg_engine) is not None
+
+
+def test_postgres_archive_inventory(pg_engine, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    """Extraction, bulk inventory insert and filters (JSONB, LIKE) on PostgreSQL.
+    SYNTHETIC archive."""
+    from flowline.database import migrate
+    from tests.conftest import CONFIG_DIR
+    from tests.fixtures import archives as fx
+    from tests.platform import build_platform
+
+    migrate.upgrade(pg_engine)
+    platform = build_platform(tmp_path / "data", CONFIG_DIR, engine=pg_engine)
+    case_id = platform.create_case()
+    files = {f"Logs/{i}.evtx": b"ElfFile\x00" + bytes(64) for i in range(30)}
+    files["notes/a_b%.txt"] = b"unrecognized"
+    content = fx.zip_files(tmp_path / "c.zip", files).read_bytes()
+    evidence = platform.upload(case_id, content, "c.zip")
+    job_id = platform.create_job(case_id, [evidence["id"]])
+    platform.run()
+    assert platform.job(job_id)["job"]["status"] == "succeeded"
+    headers = platform.headers()
+    inv = platform.client.get(
+        f"/api/v1/evidence/{evidence['id']}/inventory",
+        params={"family": "windows_evtx", "limit": 10},
+        headers=headers,
+    ).json()
+    assert inv["total"] == 30 and len(inv["items"]) == 10
+    assert inv["extraction"]["family_counts"] == {"windows_evtx": 30}
+    unknown = platform.client.get(
+        f"/api/v1/evidence/{evidence['id']}/inventory",
+        params={"unrecognized": "true"},
+        headers=headers,
+    ).json()
+    assert [i["path"] for i in unknown["items"]] == ["notes/a_b%.txt"]
+    # LIKE wildcards in the family filter are escaped.
+    none = platform.client.get(
+        f"/api/v1/evidence/{evidence['id']}/inventory",
+        params={"family": "windows_e_tx"},
+        headers=headers,
+    ).json()
+    assert none["total"] == 0
+
+
+def test_valkey_secret_is_single_use(valkey) -> None:  # type: ignore[no-untyped-def]
+    from flowline.transport.base import TransportError
+
+    ref = "sec_" + uuid4().hex + uuid4().hex[:8]
+    valkey.put_secret(ref, b"pw", 60)
+    with pytest.raises(TransportError):
+        valkey.put_secret(ref, b"other", 60)
+    assert valkey.take_secret(ref) == b"pw"
+    assert valkey.take_secret(ref) is None
+    valkey.put_secret("sec_" + uuid4().hex + "x" * 8, b"pw", 60)
+    other = "sec_" + uuid4().hex + uuid4().hex[:8]
+    valkey.put_secret(other, b"pw", 60)
+    valkey.drop_secret(other)
+    assert valkey.take_secret(other) is None

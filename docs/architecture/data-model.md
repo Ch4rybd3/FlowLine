@@ -14,6 +14,9 @@ erDiagram
   JOB ||--o{ TASK : planifie
   TASK ||--o{ TASK_ATTEMPT : "tentatives (ajout seul)"
   TASK_ATTEMPT ||--o{ ARTIFACT : produit
+  TASK ||--o{ EXTRACTION : "extraction par tentative"
+  EVIDENCE ||--o{ EXTRACTION : "extraite par"
+  EXTRACTION ||--o{ INVENTORY_ITEM : inventorie
   ARTIFACT }o--o{ ARTIFACT : derive_de
   API_TOKEN ||--o{ AUDIT_EVENT : "acteur"
 ```
@@ -21,7 +24,8 @@ erDiagram
 Tables supplémentaires : `api_tokens` (empreinte SHA-256 du token, scopes, expiration,
 révocation), `audit_events` (opérations sensibles), `worker_status` (dernier heartbeat,
 moteurs disponibles et versions, tentatives en cours) et `job_evidence` (liaison job ↔
-preuves).
+preuves, avec `analysis_planned` : l'analyse de la preuve est-elle planifiée, et la
+référence du mot de passe d'archive tant qu'elle n'est pas transmise à une tâche).
 
 | Entité | Points clés |
 |---|---|
@@ -32,6 +36,8 @@ preuves).
 | `Task` | Exécution d'un moteur. Worker, preuves en entrée, dépendances, paramètres typés, timeout, nombre maximal de tentatives, raison du statut. |
 | `TaskAttempt` | Une exécution réelle : worker, version du moteur, code retour, invocation (sans secrets), erreurs typées, troncature de stdout/stderr, sorties. **Ajout seul.** |
 | `Artifact` | Tout objet stocké : original, extraction, inventaire, sortie native, normalisé, rapport, log, métadonnées. Provenance complète. |
+| `Extraction` (`extractions`) | Une exécution de `ingest` sur une preuve (par tentative) : statut, format détecté, chiffrement, nombre d'entrées, de fichiers stockés et de fichiers non reconnus, décompte par famille, versions des bibliothèques, préfixe de stockage et date de suppression par la rétention (`cleaned_at`). |
+| `InventoryItem` (`inventory_items`) | Une entrée d'archive (ou la preuve entière si ce n'est pas une archive) : chemin assaini, nom d'origine échappé, type, statut (`extracted`, `skipped`, `failed`) et raison, taille réelle et déclarée, SHA-256 calculé par l'orchestrateur, cible de lien, date brute, précision et source, MIME, profondeur et archive parente, renommage ou assainissement, familles, indicateur `unrecognized`, remarques. |
 
 Règles imposées par le code :
 
@@ -40,6 +46,10 @@ Règles imposées par le code :
 - Une sortie native ou normalisée doit référencer tâche, tentative et moteur.
 - Un artefact normalisé doit référencer au moins une source (`derived_from`).
 - Champs inconnus refusés (`extra="forbid"`) : impossible d'y glisser un mot de passe.
+- `secret_ref` (sur `job_evidence` puis sur la tâche d'extraction) est une référence opaque,
+  effacée dès l'envoi de la tâche ; la valeur du secret n'est jamais en base.
+- `task_attempts.pending_result` conserve un résultat reçu tant que son import n'est pas
+  terminé (ADR-0018).
 
 ## Statuts
 

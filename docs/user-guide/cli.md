@@ -26,13 +26,16 @@ flowline status
 | `flowline status` | Vivacité et état de préparation (base, schéma, queue, stockage) |
 | `flowline case create REF --title T [--description D]` | Créer une investigation |
 | `flowline case list` / `case show CASE_ID` | Lister, ou afficher une investigation avec ses preuves et ses jobs |
-| `flowline evidence upload CASE_ID FICHIER` | Téléverser une preuve. Le SHA-256 calculé localement est comparé à celui du serveur. |
+| `flowline evidence upload CASE_ID FICHIER [--kind K]` | Téléverser une preuve. Le SHA-256 calculé localement est comparé à celui du serveur. `--kind` déclare le type attendu (`archive`, `disk_image`, `memory_image`, `file`…), facultatif : le type est détecté depuis le contenu. |
 | `flowline evidence list CASE_ID` | Lister les preuves |
-| `flowline job create CASE_ID --evidence ID [--evidence ID…] [--profile P] [--priority N]` | Créer un job (profil `standard` par défaut) |
+| `flowline evidence show EVIDENCE_ID` | Type déclaré et détecté, format, chiffrement, extractions et familles d'artefacts trouvées |
+| `flowline evidence purge-extracted EVIDENCE_ID [--keep-latest]` | Supprimer les fichiers extraits des jobs terminés (token `admin`). Preuve, inventaire et empreintes conservés. |
+| `flowline evidence inventory EVIDENCE_ID [--family F] [--unrecognized] [--status S] [--limit N] [--offset N]` | Inventaire de la dernière extraction (voir [Archives et inventaire](archives.md)) |
+| `flowline job create CASE_ID --evidence ID [--evidence ID…] [--profile P] [--priority N] [--password-for ID…] [--password-file ID=FICHIER…]` | Créer un job (profil `standard` par défaut), avec le mot de passe des archives chiffrées |
 | `flowline job list CASE_ID` / `job show JOB_ID` | Lister, ou afficher plan, tâches, tentatives et erreurs |
 | `flowline job watch JOB_ID [--interval S]` | Suivre jusqu'à l'état final. Code retour 0 seulement si `succeeded`. |
 | `flowline job cancel JOB_ID` | Demander l'annulation |
-| `flowline job retry JOB_ID` | Relancer les tâches en échec (nouvelles tentatives) |
+| `flowline job retry JOB_ID [--password-for ID…] [--password-file ID=FICHIER…]` | Relancer les tâches en échec (nouvelles tentatives), avec un mot de passe d'archive nouveau ou corrigé |
 | `flowline artifact list JOB_ID` | Lister les artefacts |
 | `flowline artifact download ARTIFACT_ID -o FICHIER` | Télécharger, vérifier le SHA-256, ne jamais écraser un fichier existant |
 | `flowline engines status` | Moteurs déclarés et état rapporté par les workers en ligne |
@@ -59,10 +62,26 @@ Ces commandes accèdent directement à la base. Elles servent à l'amorçage et 
 ```bash
 flowline case create CASE-2026-001 --title "Poste comptable"
 flowline evidence upload <case_id> ./collecte.zip
-flowline job create <case_id> --evidence <evidence_id> --profile integrity
+flowline job create <case_id> --evidence <evidence_id> --profile inventory
 flowline job watch <job_id>
 flowline artifact list <job_id>
 flowline artifact download <artifact_id> -o sha256.txt
 ```
 
-La saisie non exposée d'un mot de passe d'archive arrivera avec l'ingestion (Phase 2).
+## Mots de passe d'archives
+
+Un mot de passe n'est **jamais** accepté en argument (il serait visible dans la liste des
+processus et l'historique du shell) :
+
+- `--password-for <evidence_id>` : saisie masquée au terminal (`getpass`). Refusé hors
+  terminal interactif ;
+- `--password-file <evidence_id>=<fichier>` : le fichier entier est le mot de passe (un
+  retour à la ligne final est ignoré). Il doit être un fichier régulier, lisible par son seul
+  propriétaire (`chmod 600`), de 1 Kio au plus. Les liens symboliques sont refusés.
+
+```bash
+umask 077; printf '%s\n' 'motdepasse' > ~/.flowline-pw   # ou un gestionnaire de secrets
+flowline job create <case_id> --evidence <evidence_id> --profile inventory \
+  --password-file <evidence_id>=$HOME/.flowline-pw
+flowline evidence inventory <evidence_id> --unrecognized
+```

@@ -39,7 +39,7 @@ def test_interactive_docs_are_not_exposed(platform: Platform) -> None:
 def test_cli_config_validate_ok() -> None:
     result = CliRunner().invoke(cli_app, ["config", "validate", "--config-dir", str(CONFIG_DIR)])
     assert result.exit_code == 0, result.output
-    assert "1 enabled" in result.output
+    assert "2 enabled" in result.output
 
 
 def test_cli_config_validate_reports_errors(config_copy: Path) -> None:

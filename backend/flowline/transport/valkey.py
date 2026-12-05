@@ -7,7 +7,14 @@ from typing import Any, cast
 import redis
 
 from flowline.core.settings import QueueSettings
-from flowline.transport.base import GROUP, Delivery, Subscription, Transport, TransportError
+from flowline.transport.base import (
+    GROUP,
+    Delivery,
+    Subscription,
+    Transport,
+    TransportError,
+    secret_key,
+)
 
 MAX_STREAM_LENGTH = 100_000  # approximate trimming of acknowledged history
 
@@ -121,6 +128,24 @@ class ValkeyTransport(Transport):
         pubsub = self.client.pubsub()  # type: ignore[no-untyped-call]
         self._call(pubsub.subscribe, channel)
         return _ValkeySubscription(pubsub)
+
+    # Secret values never appear in error messages: only the exception type is kept.
+    def _secret_call(self, fn: Any, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return fn(*args, **kwargs)
+        except redis.RedisError as exc:
+            raise TransportError(f"queue error on secret: {type(exc).__name__}") from None
+
+    def put_secret(self, ref: str, value: bytes, ttl_seconds: int) -> None:
+        if not self._secret_call(self.client.set, secret_key(ref), value, ex=ttl_seconds, nx=True):
+            raise TransportError("secret reference already used")
+
+    def take_secret(self, ref: str) -> bytes | None:
+        value = self._secret_call(self.client.getdel, secret_key(ref))
+        return bytes(value) if value is not None else None
+
+    def drop_secret(self, ref: str) -> None:
+        self._secret_call(self.client.delete, secret_key(ref))
 
 
 def _id_tuple(entry_id: str) -> tuple[int, int]:

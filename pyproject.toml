@@ -24,6 +24,13 @@ control = [
     "alembic>=1.14,<2",
     "psycopg[binary]>=3.2,<4",
 ]
+# Ingestion worker only (ADR-0017): archive decoding libraries and libmagic
+# bindings. Used inside the isolated extraction subprocess of worker-ingest.
+ingest = [
+    "py7zr>=1.1.4,<2",
+    "pyzipper>=0.3.6,<1",
+    "python-magic>=0.4.27,<1",
+]
 
 [project.scripts]
 flowline = "flowline.cli.main:app"

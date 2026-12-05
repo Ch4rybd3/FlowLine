@@ -3,7 +3,9 @@
 The worker never accesses the database. It only sees:
 - its dispatch stream and its own result stream (Valkey ACL);
 - evidence, read-only (``<store>/evidence``);
-- its staging area, where each attempt gets ``work/``, ``out/`` and ``logs/``.
+- its staging area, where each attempt gets ``work/``, ``out/`` and ``logs/``;
+- for worker_ingest only: single-use archive secrets, taken (GETDEL) from the queue
+  and written to a 0600 file on a private tmpfs for the duration of the attempt.
 
 Outputs stay in staging: the orchestrator (trusted) inventories, hashes and
 stores them. Single-threaded on purpose (``preexec_fn`` safety, see
@@ -13,8 +15,10 @@ runner's ``on_tick`` callback.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
+import os
 import shutil
 import stat
 import threading
@@ -24,10 +28,17 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
 
-from flowline.core.errors import ErrorCategory, FlowLineError, InvalidInputError
+from flowline.core.errors import (
+    ConfigurationError,
+    ErrorCategory,
+    FlowLineError,
+    InvalidInputError,
+    MissingSecretError,
+)
 from flowline.core.messages import (
     EngineHealthV1,
     OutputDescriptor,
+    OutputTreeDescriptor,
     RunningAttemptV1,
     TaskDispatchV1,
     TaskResultV1,
@@ -37,7 +48,12 @@ from flowline.core.messages import (
     encode_message,
 )
 from flowline.core.models import AttemptError, validate_storage_key
-from flowline.engines.contract import EngineAdapter, EngineStatus, ExecutionContext
+from flowline.engines.contract import (
+    ARCHIVE_PASSWORD_SECRET,
+    EngineAdapter,
+    EngineStatus,
+    ExecutionContext,
+)
 from flowline.security.process import ProcessRunner, ResourceLimits
 from flowline.transport.base import (
     CANCEL_CHANNEL,
@@ -68,6 +84,7 @@ class WorkerRuntime:
         runner: ProcessRunner,
         limits: ResourceLimits,
         heartbeat_seconds: float = 10.0,
+        secret_dir: Path | None = None,
     ) -> None:
         self.worker = worker
         self.consumer = consumer
@@ -78,6 +95,7 @@ class WorkerRuntime:
         self.runner = runner
         self.limits = limits
         self.heartbeat_seconds = heartbeat_seconds
+        self.secret_dir = secret_dir  # private tmpfs; None: this worker takes no secret
         self.dispatch_stream = dispatch_stream(worker)
         self.result_stream = result_stream(worker)
         self._last_heartbeat = 0.0
@@ -225,6 +243,47 @@ class WorkerRuntime:
         except InvalidInputError as exc:
             self._send_failure(message, ErrorCategory.INVALID_INPUT, str(exc))
             return
+        secret_files: dict[str, Path] = {}
+        if message.secret_ref is not None:
+            try:
+                secret_files[ARCHIVE_PASSWORD_SECRET] = self._take_secret(message)
+            except FlowLineError as exc:
+                self._send_failure(message, exc.category, str(exc))
+                return
+        try:
+            self._run_attempt(message, adapter, inputs, dirs, secret_files, context)
+        finally:
+            for path in secret_files.values():
+                with contextlib.suppress(FileNotFoundError):
+                    path.unlink()
+
+    def _take_secret(self, message: TaskDispatchV1) -> Path:
+        """Consume the single-use secret and write it to a 0600 file on the private tmpfs."""
+        if self.secret_dir is None:
+            raise ConfigurationError("this worker does not accept secrets")
+        assert message.secret_ref is not None  # noqa: S101 - checked by the caller
+        value = self.transport.take_secret(message.secret_ref)
+        if value is None:
+            raise MissingSecretError("archive password expired or already used: provide it again")
+        path = self.secret_dir / f"{message.task_id}-{message.attempt}"
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            view = memoryview(value)
+            while view:
+                view = view[os.write(fd, view) :]
+        finally:
+            os.close(fd)
+        return path
+
+    def _run_attempt(
+        self,
+        message: TaskDispatchV1,
+        adapter: EngineAdapter,
+        inputs: list[Path],
+        dirs: dict[str, Path],
+        secret_files: dict[str, Path],
+        context: dict[str, object],
+    ) -> None:
         event = threading.Event()
         ctx = ExecutionContext(
             task_id=str(message.task_id),
@@ -237,6 +296,17 @@ class WorkerRuntime:
             parameters=dict(message.parameters),
             cancel_event=event,
             input_sha256={str(p): i.sha256 for p, i in zip(inputs, message.inputs, strict=True)},
+            input_display_names={
+                str(p): i.display_name
+                for p, i in zip(inputs, message.inputs, strict=True)
+                if i.display_name is not None
+            },
+            input_declared_kinds={
+                str(p): i.declared_kind
+                for p, i in zip(inputs, message.inputs, strict=True)
+                if i.declared_kind is not None
+            },
+            secret_files=secret_files,
             limits=self.limits,
             on_tick=self._on_tick,
         )
@@ -278,9 +348,21 @@ class WorkerRuntime:
                 invocation=result.invocation,
                 outputs=[
                     OutputDescriptor(
-                        relative_path=o.relative_path, size_bytes=o.size_bytes, sha256=o.sha256
+                        relative_path=o.relative_path,
+                        size_bytes=o.size_bytes,
+                        sha256=o.sha256,
+                        role=o.role,
                     )
                     for o in result.outputs
+                ],
+                output_trees=[
+                    OutputTreeDescriptor(
+                        relative_dir=t.relative_dir,
+                        role=t.role,
+                        file_count=t.file_count,
+                        total_bytes=t.total_bytes,
+                    )
+                    for t in result.trees
                 ],
                 errors=errors,
                 stdout_truncated=result.stdout_truncated,

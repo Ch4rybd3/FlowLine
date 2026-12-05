@@ -3,9 +3,11 @@
 #   planned      - declared for planning only: no adapter, cannot be enabled
 #   experimental - adapter exists, not yet validated on reference data
 #   integrated   - adapter and real tests exist
-# No forensic engine is integrated yet (see docs/engines/). integrity_check is
-# not a forensic parser: it re-computes the SHA-256 of evidence with GNU
-# coreutils sha256sum and compares it with the value recorded at ingestion.
+# No forensic engine is integrated yet (see docs/engines/). integrity_check and
+# ingest are not forensic parsers: integrity_check re-computes the SHA-256 of
+# evidence with GNU coreutils sha256sum; ingest identifies the evidence format and
+# safely extracts collection archives (ZIP, 7z, TAR, GZIP/BZIP2/XZ) with standard
+# decoding libraries, producing the inventory used to select analysis engines.
 schema_version: 1
 engines:
   - id: integrity_check
@@ -14,6 +16,15 @@ engines:
     enabled: true
     worker: worker_core
     accepted_families: []
+  - id: ingest
+    name: Evidence identification and safe archive extraction
+    integration_status: integrated
+    enabled: true
+    worker: worker_ingest
+    accepted_families: []
+    timeout_seconds: 21600
+    produces: [native, extraction]
+    accepts_secrets: true
   - id: plaso
     name: Plaso / log2timeline
     integration_status: planned

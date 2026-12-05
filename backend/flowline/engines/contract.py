@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
+from typing import Literal
 
 from flowline.core.errors import ErrorCategory, FlowLineError
 from flowline.core.models import AttemptError, is_safe_identifier
@@ -35,6 +36,15 @@ from flowline.security.process import (
 )
 
 ParameterValue = str | int | float | bool
+
+# Name of the secret file slot holding an archive password (ADR-0009).
+ARCHIVE_PASSWORD_SECRET = "archive_password"  # noqa: S105 - slot name, not a secret
+
+# What an output is (ADR-0017). ``native``: files produced by the engine, kept as is.
+# ``extraction``: a tree of files extracted from evidence, stored apart so that other
+# engines can read it. An engine may only produce the roles declared in engines.yaml.
+OutputRole = Literal["native", "extraction"]
+OUTPUT_ROLES: frozenset[str] = frozenset({"native", "extraction"})
 
 
 class EngineStatus(StrEnum):
@@ -71,6 +81,8 @@ class EngineCapabilities:
     input_formats: frozenset[str] = frozenset()
     output_formats: frozenset[str] = frozenset()
     supports_cancellation: bool = True
+    # Output roles this engine produces (subset of OUTPUT_ROLES).
+    produces: frozenset[str] = frozenset({"native"})
     # Parameters the adapter accepts, with their allowed Python type. Anything
     # else is rejected: profiles and API never pass free-form options.
     parameters: Mapping[str, type] = field(default_factory=dict)
@@ -100,6 +112,10 @@ class ExecutionContext:
     cancel_event: threading.Event = field(default_factory=threading.Event)
     # SHA-256 recorded at ingestion for each input path (str(path) -> hex digest).
     input_sha256: Mapping[str, str] = field(default_factory=dict)
+    # Generic evidence metadata per input path: name given at upload (never trusted
+    # as a path) and evidence kind declared by the analyst, if any.
+    input_display_names: Mapping[str, str] = field(default_factory=dict)
+    input_declared_kinds: Mapping[str, str] = field(default_factory=dict)
     limits: ResourceLimits = field(default_factory=ResourceLimits)
     # Called regularly while the engine runs (cancellation polling, heartbeats).
     on_tick: Callable[[], None] | None = None
@@ -110,6 +126,18 @@ class OutputFile:
     relative_path: str
     size_bytes: int
     sha256: str
+    role: str = "native"
+
+
+@dataclass(frozen=True)
+class OutputTree:
+    """A directory of outputs too large to list in a result message (extractions).
+    The orchestrator walks, hashes and stores it itself."""
+
+    relative_dir: str
+    role: str
+    file_count: int
+    total_bytes: int
 
 
 @dataclass(frozen=True)
@@ -129,6 +157,7 @@ class EngineResult:
     stdout_truncated: bool
     stderr_truncated: bool
     errors: tuple[AttemptError, ...] = ()
+    trees: tuple[OutputTree, ...] = ()
 
 
 class EngineInputError(FlowLineError):
@@ -165,6 +194,11 @@ class EngineAdapter(ABC):
     def validate_inputs(self, ctx: ExecutionContext) -> None:
         """Engine-specific input checks. Raise EngineInputError on problems."""
         return None
+
+    def output_trees(self) -> Mapping[str, str]:
+        """Top-level directories of output_dir reported as trees: {name: role}.
+        Their files are not listed one by one in the result."""
+        return {}
 
     def interpret(
         self, ctx: ExecutionContext, result: ProcessResult, outputs: tuple[OutputFile, ...]
@@ -258,7 +292,11 @@ class EngineAdapter(ABC):
                 EngineStatus.FAILED,
                 AttemptError(category=exc.category, message=redact_text(str(exc), secrets)),
             )
-        outputs = inventory_outputs(ctx.output_dir)
+        trees_spec = self.output_trees()
+        outputs = inventory_outputs(ctx.output_dir, exclude=frozenset(trees_spec))
+        trees = tuple(
+            measure_tree(ctx.output_dir, name, role) for name, role in sorted(trees_spec.items())
+        )
         errors: list[AttemptError] = []
         if proc.start_error is not None:
             status = EngineStatus.FAILED
@@ -305,6 +343,7 @@ class EngineAdapter(ABC):
                 AttemptError(category=e.category, message=redact_text(e.message, secrets))
                 for e in errors
             ),
+            trees=tuple(t for t in trees if t.file_count or t.total_bytes),
         )
 
     @staticmethod
@@ -324,12 +363,18 @@ class EngineAdapter(ABC):
                 raise EngineInputError(f"input must be a regular file or directory: {path}")
 
 
-def inventory_outputs(output_dir: Path) -> tuple[OutputFile, ...]:
-    """List regular files produced under output_dir, with SHA-256. Symlinks are skipped."""
+def inventory_outputs(
+    output_dir: Path, exclude: frozenset[str] = frozenset()
+) -> tuple[OutputFile, ...]:
+    """List regular files produced under output_dir, with SHA-256. Symlinks are skipped,
+    and so are the top-level directories named in ``exclude`` (output trees)."""
     files: list[OutputFile] = []
     if not output_dir.is_dir():
         return ()
     for root, dirs, names in os.walk(output_dir, followlinks=False):
+        if Path(root) == output_dir:
+            dirs[:] = [d for d in dirs if d not in exclude]
+            names = [n for n in names if n not in exclude]
         dirs.sort()
         for name in sorted(names):
             path = Path(root) / name
@@ -344,6 +389,21 @@ def inventory_outputs(output_dir: Path) -> tuple[OutputFile, ...]:
                 )
             )
     return tuple(files)
+
+
+def measure_tree(output_dir: Path, name: str, role: str) -> OutputTree:
+    """Count regular files and bytes of an output tree (not hashed: the orchestrator
+    hashes while importing). Symlinks and special files are not counted."""
+    count = total = 0
+    root = output_dir / name
+    if root.is_dir() and not root.is_symlink():
+        for current, _dirs, names in os.walk(root, followlinks=False):
+            for entry in names:
+                st = (Path(current) / entry).lstat()
+                if stat.S_ISREG(st.st_mode):
+                    count += 1
+                    total += st.st_size
+    return OutputTree(relative_dir=name, role=role, file_count=count, total_bytes=total)
 
 
 def sha256_file(path: Path, chunk_size: int = 1024 * 1024) -> str:

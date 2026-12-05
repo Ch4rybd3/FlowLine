@@ -7,14 +7,16 @@ Chaque moteur intégré dispose d'une fiche (voir le [modèle](template.md)).
 | Outil | Worker | Rôle | Fiche |
 |---|---|---|---|
 | GNU `sha256sum` (`integrity_check`) | `worker-core` | Vérification d'intégrité des preuves, **pas un parseur** | [integrity_check](integrity_check.md) |
+| py7zr, pyzipper, zipfile, tarfile, libmagic (`ingest`) | `worker-ingest` | Identification et extraction sûre des archives, inventaire, **pas un parseur** | [ingest](ingest.md) |
 
 ## Moteurs forensic
 
 !!! info "Aucun moteur forensic intégré"
     Les moteurs ci-dessous sont déclarés dans `config/engines.yaml` au niveau `planned` :
     aucun adaptateur, aucune image, aucun test réel. Leur présence ne signifie pas qu'ils
-    fonctionnent. Un profil qui les cite produit un job `partial`, et le plan d'exécution
-    indique « engine unavailable ». Aucun traitement de remplacement n'est inventé
+    fonctionnent. Un profil qui les cite produit un job `partial` si l'inventaire contient des
+    artefacts qu'ils auraient traités, et le plan d'exécution indique « engine disabled » ;
+    sinon ils sont `not_applicable`. Aucun traitement de remplacement n'est inventé
     (ADR-0014).
 
 | Moteur | Worker prévu | Phase | État |

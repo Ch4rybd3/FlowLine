@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import itertools
+import time
 from collections import defaultdict
 
-from flowline.transport.base import Delivery, Subscription, Transport
+from flowline.transport.base import Delivery, Subscription, Transport, TransportError, secret_key
 
 
 class _MemorySubscription(Subscription):
@@ -29,6 +30,7 @@ class MemoryTransport(Transport):
         self.subscribers: dict[str, list[_MemorySubscription]] = defaultdict(list)
         self.groups: set[str] = set()
         self.available = True
+        self.secrets: dict[str, tuple[bytes, float]] = {}  # key -> (value, expiry)
 
     def ping(self) -> bool:
         return self.available
@@ -84,3 +86,18 @@ class MemoryTransport(Transport):
         sub = _MemorySubscription()
         self.subscribers[channel].append(sub)
         return sub
+
+    def put_secret(self, ref: str, value: bytes, ttl_seconds: int) -> None:
+        key = secret_key(ref)
+        if key in self.secrets:
+            raise TransportError("secret reference already used")
+        self.secrets[key] = (value, time.monotonic() + ttl_seconds)
+
+    def take_secret(self, ref: str) -> bytes | None:
+        item = self.secrets.pop(secret_key(ref), None)
+        if item is None or item[1] < time.monotonic():
+            return None
+        return item[0]
+
+    def drop_secret(self, ref: str) -> None:
+        self.secrets.pop(secret_key(ref), None)

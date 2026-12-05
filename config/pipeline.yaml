@@ -9,8 +9,9 @@ retry:
   automatic: false
   backoff_seconds: 60
 default_priority: 50
-# Run on every evidence item before the profile engines (chain of custody).
-pre_tasks: [integrity_check]
+# Run on every evidence item, in this order, before the profile engines:
+# integrity verification (chain of custody), then identification and extraction.
+pre_tasks: [integrity_check, ingest]
 poll_interval_seconds: 1.0
 worker_heartbeat_seconds: 10
 worker_lost_after_seconds: 60

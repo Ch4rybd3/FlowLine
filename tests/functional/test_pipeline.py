@@ -7,7 +7,9 @@ follow its asynchronous state, cancel it, and keep metadata across restarts.
 from __future__ import annotations
 
 import hashlib
+import io
 import stat
+import zipfile
 from pathlib import Path
 
 from flowline.database.session import make_engine, make_session_factory
@@ -17,11 +19,9 @@ from tests.platform import Platform
 CONTENT = b"synthetic evidence content\n" * 100
 
 
-def _run(platform: Platform, worker, rounds: int = 5) -> None:  # type: ignore[no-untyped-def]
-    for _ in range(rounds):
-        platform.orchestrator.tick()
-        worker.tick()
-    platform.orchestrator.tick()
+def _run(platform: Platform, worker, rounds: int = 6) -> None:  # type: ignore[no-untyped-def]
+    """Drive the given core worker together with an ingest worker."""
+    platform.run(worker, platform.make_worker("worker_ingest", "worker_ingest-run"), rounds=rounds)
 
 
 def test_integrity_job_succeeds_and_keeps_native_output(platform: Platform) -> None:
@@ -35,7 +35,9 @@ def test_integrity_job_succeeds_and_keeps_native_output(platform: Platform) -> N
     platform.orchestrator.tick()  # plan + dispatch
     detail = platform.job(job_id)
     assert detail["job"]["status"] == "queued"
-    assert [t["engine_id"] for t in detail["tasks"]] == ["integrity_check"]
+    # Pre-tasks are chained: ingest waits for the integrity check.
+    assert [t["engine_id"] for t in detail["tasks"]] == ["integrity_check", "ingest"]
+    assert [t["status"] for t in detail["tasks"]] == ["queued", "pending"]
 
     worker = platform.make_worker()
     _run(platform, worker)
@@ -50,9 +52,18 @@ def test_integrity_job_succeeds_and_keeps_native_output(platform: Platform) -> N
     artifacts = platform.client.get(
         f"/api/v1/jobs/{job_id}/artifacts", headers=platform.headers()
     ).json()
-    kinds = sorted((a["kind"], a["storage_key"].rsplit("/", 1)[-1]) for a in artifacts)
+    integrity_task = detail["tasks"][0]["id"]
+    kinds = sorted(
+        (a["kind"], a["storage_key"].rsplit("/", 1)[-1])
+        for a in artifacts
+        if a["task_id"] == integrity_task
+    )
     assert kinds == [("log", "stderr.log"), ("log", "stdout.log")]
-    stdout = next(a for a in artifacts if a["storage_key"].endswith("stdout.log"))
+    stdout = next(
+        a
+        for a in artifacts
+        if a["storage_key"].endswith("stdout.log") and a["task_id"] == integrity_task
+    )
     r = platform.client.get(f"/api/v1/artifacts/{stdout['id']}/content", headers=platform.headers())
     assert r.status_code == 200
     assert r.headers["content-type"] == "application/octet-stream"
@@ -86,15 +97,34 @@ def test_tampered_evidence_fails_integrity(platform: Platform) -> None:
 
 
 def test_profile_with_unavailable_engines_is_partial_not_succeeded(platform: Platform) -> None:
+    """Unavailable engines make the job partial only when the inventory holds artifacts
+    they would have processed (SYNTHETIC archive with an EVTX signature)."""
     case_id = platform.create_case()
-    evidence = platform.upload(case_id, CONTENT)
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as z:
+        z.writestr("C/Windows/System32/winevt/Logs/Security.evtx", b"ElfFile\x00" + b"\x00" * 64)
+    evidence = platform.upload(case_id, archive.getvalue(), "collection.zip")
     job_id = platform.create_job(case_id, [evidence["id"]], profile="standard")
     _run(platform, platform.make_worker())
     job = platform.job(job_id)["job"]
     assert job["status"] == "partial"
     assert "engines unavailable" in job["status_reason"]
-    unavailable = {e["engine_id"] for e in job["plan"] if e["status"] == "unavailable"}
-    assert unavailable == {"plaso", "evtxecmd", "webhistory"}
+    by_engine = {e["engine_id"]: e for e in job["plan"] if e["stage"] == "analysis"}
+    assert by_engine["plaso"]["status"] == "unavailable"
+    assert by_engine["evtxecmd"]["status"] == "unavailable"
+    assert "windows_evtx" in by_engine["evtxecmd"]["reason"]
+    assert by_engine["webhistory"]["status"] == "not_applicable"
+
+
+def test_profile_without_matching_artifacts_succeeds(platform: Platform) -> None:
+    case_id = platform.create_case()
+    evidence = platform.upload(case_id, CONTENT)
+    job_id = platform.create_job(case_id, [evidence["id"]], profile="standard")
+    _run(platform, platform.make_worker())
+    job = platform.job(job_id)["job"]
+    assert job["status"] == "succeeded", job
+    statuses = {e["status"] for e in job["plan"] if e["stage"] == "analysis"}
+    assert statuses == {"not_applicable"}
 
 
 def test_cancel_queued_job_never_reaches_worker(platform: Platform) -> None:
@@ -161,6 +191,7 @@ def test_retry_creates_new_attempt_and_keeps_previous(platform: Platform) -> Non
     detail = platform.job(job_id)
     attempts = detail["tasks"][0]["attempts"]
     assert [a["status"] for a in attempts] == ["failed", "succeeded"]
+    assert detail["tasks"][1]["status"] == "succeeded"  # ingest ran after the retry
     assert detail["job"]["status"] == "succeeded"
     keys = [
         a["storage_key"]

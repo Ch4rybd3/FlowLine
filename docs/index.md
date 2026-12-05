@@ -10,15 +10,16 @@ DFIR-IRIS) passera uniquement par son API REST documentée.
 
 ## État du projet
 
-!!! warning "Phase 1 : core pipeline"
-    La plateforme gère des investigations, reçoit des preuves, vérifie leur intégrité et
-    exécute des jobs de façon asynchrone. **Aucun moteur d'analyse forensic n'est encore
-    intégré.** Un profil qui en demande produit un job `partial`, avec la liste des moteurs
-    indisponibles. Ce tableau indique honnêtement ce qui existe.
+!!! warning "Phase 2 : ingestion et inventaire"
+    La plateforme gère des investigations, reçoit des preuves, vérifie leur intégrité,
+    identifie leur format, extrait les archives de façon sûre (dont chiffrées) et dresse
+    l'inventaire des artefacts. **Aucun moteur d'analyse forensic n'est encore intégré.** Un
+    profil qui en demande produit un job `partial` si l'inventaire contient des artefacts
+    qu'ils auraient traités. Ce tableau indique honnêtement ce qui existe.
 
 | Élément | État | Vérification |
 |---|---|---|
-| Architecture, ADR (0001 à 0016), modèle de menace | Rédigés | Revue humaine |
+| Architecture, ADR (0001 à 0018), modèle de menace | Rédigés | Revue humaine |
 | Modèle de domaine, machine à états | Implémentés | Tests unitaires |
 | Persistance PostgreSQL et migrations Alembic | Implémentées | Tests d'intégration (PostgreSQL réel) |
 | API REST v1 authentifiée (tokens à scopes, audit, limites) | Implémentée | Tests de sécurité et fonctionnels, `e2e.sh` |
@@ -29,7 +30,8 @@ DFIR-IRIS) passera uniquement par son API REST documentée.
 | CLI client et administration | Implémentée | Tests fonctionnels |
 | UI légère (`/ui/`) | Implémentée | CSP testée ; pas de test navigateur automatisé |
 | Health / readiness | Implémentés | Tests, `verify_deployment.sh` |
-| Ingestion d'archives, extraction sûre, inventaire, détection de format | **Phase 2** | — |
+| Ingestion : détection de format, extraction sûre (zip, 7z, tar, gzip, xz, bzip2), archives chiffrées, inventaire, familles d'artefacts, fichiers non reconnus signalés | Implémentée (`worker-ingest`) | Tests sur archives hostiles synthétiques, tests fonctionnels, `e2e.sh` ; pas encore de test sur une collecte réelle (UAC, KAPE) |
+| Planification en deux étapes selon l'inventaire, rétention des fichiers extraits | Implémentée | Tests fonctionnels |
 | Plaso, outils spécialisés, Volatility, images disque | **Phases 3 à 6** | — |
 | Normalisation, rapports | **Phase 7** | — |
 

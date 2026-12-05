@@ -1,6 +1,6 @@
 # Déploiement
 
-## Services (Phase 1)
+## Services (Phase 2)
 
 | Service | Image | Rôle | Réseaux | Données montées |
 |---|---|---|---|---|
@@ -10,9 +10,9 @@
 | `api` | `flowline-control` | API REST et UI (`/ui/`) | `edge`, `control` | `data/pipeline` → `/data` |
 | `orchestrator` | `flowline-control` | Planification, dispatch, import des résultats, reprise | `control` | `data/pipeline` → `/data` |
 | `worker-core` | `flowline-worker-core` | Vérification d'intégrité (`sha256sum`) | `processing` | `store/evidence` en **lecture seule**, `staging/worker_core` |
+| `worker-ingest` | `flowline-worker-ingest` | Identification et extraction sûre des archives (ADR-0017) | `processing` | `store/evidence` en **lecture seule**, `staging/worker_ingest`, `tmpfs` privé `/run/flowline-secrets` (`0700`, `noexec`) pour les mots de passe d'archive |
 
-Les autres workers (`worker-ingest` en Phase 2, puis un par famille de moteurs) suivront
-le modèle de `worker-core`.
+Les workers des moteurs d'analyse (un par famille, Phases 3 à 5) suivront le même modèle.
 
 ## Réseaux
 
@@ -30,14 +30,16 @@ data/
 └── pipeline/                    monté sur /data (storage.local.root)
     ├── store/                   écriture unique, disposition v2 (ADR-0015)
     │   ├── evidence/<case>/<evidence>/original        0440
-    │   └── results/<case>/<job>/<engine>/<task>/attempt-<n>/{native,logs}/
+    │   ├── results/<case>/<job>/<engine>/<task>/attempt-<n>/{native,logs}/
+    │   └── extracted/<case>/<evidence>/<task>/attempt-<n>/  fichiers extraits (rétention)
     ├── incoming/                téléversements en cours (API)
     └── staging/<worker>/        espace de travail de chaque worker
 ```
 
-L'API et l'orchestrateur montent tout `pipeline/` : le passage de `incoming/` ou `staging/`
-vers `store/` se fait alors sans copie. Un worker ne voit que les preuves, en lecture
-seule, et son propre staging.
+L'API et l'orchestrateur montent tout `pipeline/`. L'API déplace un téléversement de
+`incoming/` vers `store/` sans copie. L'orchestrateur **copie** les sorties d'un worker
+depuis son staging, sans suivre de lien (ADR-0018). Un worker ne voit que les preuves, en
+lecture seule, et son propre staging ; il ne voit ni `results/` ni `extracted/`.
 
 ## Durcissement appliqué à tous les services
 
@@ -61,9 +63,10 @@ transmis aux conteneurs via les `secrets` Compose (montés sous `/run/secrets/`)
 | Fichier | Usage |
 |---|---|
 | `postgres_password` | Mot de passe du rôle `flowline` (SCRAM-SHA-256). Monté dans `database`, `migrate`, `api`, `orchestrator`, **jamais dans un worker**. |
-| `valkey_api_password` | Utilisateur Valkey `api` : `PING` seulement (préparation, healthcheck de la queue) |
+| `valkey_api_password` | Utilisateur Valkey `api` : `PING` (préparation, healthcheck de la queue), et `SET`/`DEL` des mots de passe d'archive sous `flowline:secret:*`, **sans pouvoir les relire** (`%W~`) |
 | `valkey_orchestrator_password` | Utilisateur `orchestrator` : flux `flowline:q:*` et `flowline:r:*`, publication des annulations. Aucun accès à `flowline:secret:*`. |
 | `valkey_worker_core_password` | Utilisateur `worker_core` : lecture de `flowline:q:worker_core`, écriture de `flowline:r:worker_core`, écoute de `flowline:events:cancel`. Aucune autre clé, aucune commande d'administration. |
+| `valkey_worker_ingest_password` | Utilisateur `worker_ingest` : ses propres flux, l'écoute des annulations, et `GETDEL` (lecture unique) sur `flowline:secret:*`. Pas de `GET`, pas de `KEYS`. |
 | `valkey_users.acl` | ACL Valkey : contient seulement des **empreintes SHA-256** des mots de passe. L'utilisateur `default` est **désactivé**. |
 
 Les composants lisent leurs mots de passe dans des fichiers (`*_PASSWORD_FILE`), jamais
@@ -77,7 +80,8 @@ dans des variables d'environnement.
 | `FLOWLINE_DATA_ROOT` | (optionnel) | Remplace `storage.local.root` |
 | `FLOWLINE_DATABASE_HOST`, `_PORT`, `_NAME`, `_USER`, `_PASSWORD_FILE` | contrôle | Connexion PostgreSQL |
 | `FLOWLINE_QUEUE_HOST`, `_PORT`, `_USER`, `_PASSWORD_FILE` | contrôle, workers | Connexion Valkey |
-| `FLOWLINE_WORKER_ID` | workers | Identité du worker (`worker_core`) : détermine ses adaptateurs et sa file |
+| `FLOWLINE_WORKER_ID` | workers | Identité du worker (`worker_core`, `worker_ingest`) : détermine ses adaptateurs et sa file |
+| `FLOWLINE_SECRET_DIR` | `worker-ingest` | Répertoire privé (`tmpfs`, `0700`, propriété du worker) où un secret est écrit le temps d'une tentative. Le worker refuse de démarrer si le répertoire ne respecte pas ces conditions. |
 | `FLOWLINE_FRONTEND_DIR` | api | Fichiers de l'UI |
 
 ## Exposition au-delà de l'hôte
@@ -92,8 +96,8 @@ mettre entièrement en mémoire tampon (`proxy_request_buffering off` avec nginx
 
 | Script | Contrôle |
 |---|---|
-| `scripts/verify_deployment.sh` | Propriétés de sécurité de la stack démarrée : non-root, rootfs en lecture seule, capacités, réseaux internes, isolation du worker (pas de base, pas d'egress, preuves en lecture seule, pas d'accès aux résultats), ACL Valkey par composant, authentification de l'API |
-| `scripts/e2e.sh` | Critères de sortie de la Phase 1, sur la stack démarrée, avec des données synthétiques |
+| `scripts/verify_deployment.sh` | Propriétés de sécurité de la stack démarrée : non-root, rootfs en lecture seule, capacités, réseaux internes, isolation des workers (pas de base, pas d'egress, preuves en lecture seule, pas d'accès aux résultats ni aux fichiers extraits), `tmpfs` privé des secrets, ACL Valkey par composant (dont la lecture unique des mots de passe d'archive), authentification de l'API |
+| `scripts/e2e.sh` | Critères de sortie des Phases 1 et 2, sur la stack démarrée, avec des données synthétiques (archive avec entrée hostile, archive chiffrée AES sans puis avec mot de passe) |
 
 Les deux sont exécutés par la CI (job `deployment`) après une installation vierge.
 

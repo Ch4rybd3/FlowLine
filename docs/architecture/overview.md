@@ -68,10 +68,11 @@ aussi dans un worker dédié (`worker-ingest`), jamais dans l'API.
 Stockage d'objets en écriture unique, organisé par une disposition logique versionnée
 (ADR-0006, disposition v2 : ADR-0015). Les preuves originales sont montées en lecture seule
 dans les workers. Un worker écrit uniquement dans **son** staging. L'orchestrateur relit ce
-staging, calcule les empreintes et range les fichiers sous le préfixe propre à la
-tentative : une relance ne peut pas écraser une tentative précédente.
+staging sans suivre de lien, **copie** les fichiers, calcule les empreintes et les range
+sous le préfixe propre à la tentative : une relance ne peut pas écraser une tentative
+précédente (ADR-0018).
 
-## Flux de la Phase 1
+## Flux de la Phase 1 : pipeline de base
 
 ```mermaid
 sequenceDiagram
@@ -97,6 +98,39 @@ sequenceDiagram
   O->>DB: artefacts, statut tentative / tâche / job
   C->>A: GET /jobs/{id} (suivi asynchrone)
 ```
+
+## Flux de la Phase 2 : ingestion et planification en deux étapes
+
+```mermaid
+sequenceDiagram
+  participant C as CLI / UI
+  participant A as API
+  participant DB as PostgreSQL
+  participant O as Orchestrateur
+  participant Q as Valkey
+  participant WC as worker-core
+  participant WI as worker-ingest
+  participant S as Stockage
+  C->>A: POST /cases/{id}/jobs (profil, mots de passe d'archive)
+  A->>Q: SET NX EX flowline:secret:<ref> (usage unique)
+  A->>DB: job pending + référence (jamais la valeur)
+  O->>DB: étape 1 : chaîne integrity_check → ingest par preuve
+  O->>Q: dispatch integrity_check → worker_core
+  WC->>Q: result (sha256sum)
+  O->>Q: dispatch ingest (+ référence du secret) → worker_ingest
+  WI->>Q: GETDEL flowline:secret:<ref>
+  WI->>WI: tmpfs 0600 → sous-processus python -I : identification, extraction sûre
+  WI->>Q: result (ingest.json, inventory.jsonl, arbre extracted/)
+  O->>DB: résultat en attente sur la tentative (ack)
+  O->>S: copie sans suivre de lien, empreintes (hors transaction)
+  O->>DB: extraction, inventaire, familles, statut
+  O->>DB: étape 2 : moteurs du profil selon les familles de l'inventaire
+  O->>S: rétention : suppression de extracted/ si le job réussit
+```
+
+Les moteurs d'analyse ne sont planifiés que sur les familles d'artefacts présentes. Un
+moteur indisponible rend le job `partial` seulement s'il aurait eu des artefacts à traiter
+(ADR-0017). Un fichier non reconnu est signalé, jamais traité (ADR-0014).
 
 **Annulation** : une tâche encore `pending` est annulée immédiatement. Si son message n'a
 pas encore été remis, il est retiré de la file (`XDEL`) et la tâche est annulée. Si le

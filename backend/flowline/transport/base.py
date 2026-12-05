@@ -4,7 +4,8 @@ Valkey key namespaces:
     flowline:q:<worker>        dispatch stream of one worker (orchestrator -> worker)
     flowline:r:<worker>        result stream of one worker (worker -> orchestrator)
     flowline:events:cancel     cancellation notifications (pub/sub)
-    flowline:secret:<ref>      ephemeral archive secrets (Phase 2, never orchestrator)
+    flowline:secret:<ref>      single-use archive secrets: written by the API, consumed
+                               (GETDEL) by worker_ingest only, never by the orchestrator
 
 One result stream per worker lets the orchestrator know which worker sent a
 message: a worker can only write its own result stream (ACL), so it cannot
@@ -13,6 +14,7 @@ forge results for tasks dispatched to another worker.
 
 from __future__ import annotations
 
+import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
@@ -25,6 +27,16 @@ CANCEL_CHANNEL = "flowline:events:cancel"
 
 class TransportError(FlowLineError):
     """The queue is unreachable or refused an operation."""
+
+
+SECRET_REF_PATTERN = re.compile(r"^sec_[A-Za-z0-9_-]{32,64}$")
+MAX_SECRET_BYTES = 1024
+
+
+def secret_key(ref: str) -> str:
+    if not SECRET_REF_PATTERN.fullmatch(ref):
+        raise ValueError("invalid secret reference")
+    return f"flowline:secret:{ref}"
 
 
 def dispatch_stream(worker: str) -> str:
@@ -98,3 +110,17 @@ class Transport(ABC):
 
     @abstractmethod
     def subscribe(self, channel: str) -> Subscription: ...
+
+    # ---- single-use secrets (ADR-0009) -----------------------------------------------
+
+    @abstractmethod
+    def put_secret(self, ref: str, value: bytes, ttl_seconds: int) -> None:
+        """Store a secret under a new reference, with a lifetime. Never overwrites."""
+
+    @abstractmethod
+    def take_secret(self, ref: str) -> bytes | None:
+        """Read and delete a secret atomically. None if expired or already used."""
+
+    @abstractmethod
+    def drop_secret(self, ref: str) -> None:
+        """Delete a secret that will not be used."""

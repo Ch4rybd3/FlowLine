@@ -5,29 +5,51 @@
 - Linux x86_64, avec Docker Engine et le plugin Docker Compose ≥ 2.24.
 - Un utilisateur non-root autorisé à utiliser Docker.
 - `bash`, `sha256sum` (coreutils).
+- `python3` (n'importe quelle version 3) pour les scripts de vérification `verify_deployment.sh`
+  et `e2e.sh`. La plateforme elle-même tourne entièrement dans les conteneurs.
+- Facultatif, pour la CLI sur l'hôte : [uv](https://docs.astral.sh/uv/) (il installe
+  Python 3.12 si besoin).
+- Disque : prévoir environ **3 fois la taille des preuves** pendant un traitement (preuve
+  conservée, staging du worker d'ingestion, fichiers extraits), sur le disque de
+  `FLOWLINE_DATA_DIR`. Exemple mesuré : une collecte UAC de 5,2 Go donne 5,6 Go extraits.
 
 ## Procédure
 
 ```bash
 git clone <repository-url>
 cd FlowLine
-cp .env.example .env      # relisez les valeurs
-./install.sh
-docker compose up -d --wait
+./install.sh --start
 ```
+
+C'est tout : la stack démarre et un premier token administrateur est écrit dans
+`secrets/admin_token` (`0600`, jamais commité). Sans `--start`, `install.sh` prépare
+seulement l'installation ; on démarre ensuite avec `docker compose up -d --wait`.
+
+Pour changer le répertoire des données, l'adresse ou le port de l'API, créez `.env` depuis
+`.env.example` et modifiez-le **avant** le premier `install.sh` (sinon il est créé avec les
+valeurs par défaut : données dans `./data`, API sur `127.0.0.1:8000`).
 
 `install.sh` :
 
 1. vérifie Docker, Compose, l'accès au daemon et refuse d'être lancé en root ;
-2. renseigne `FLOWLINE_UID` / `FLOWLINE_GID` dans `.env` s'ils sont vides ;
-3. crée `data/` (`0700`) avec `data/postgres/` et `data/pipeline/{store/evidence,incoming,staging/worker_core}`,
+2. crée `.env` depuis `.env.example` s'il n'existe pas, et renseigne `FLOWLINE_UID` /
+   `FLOWLINE_GID` s'ils sont vides ;
+3. crée `data/` (`0700`) avec `data/postgres/` et
+   `data/pipeline/{store/evidence,incoming,staging/worker_core,staging/worker_ingest}`,
    ainsi que `secrets/` (`0700`) ;
 4. génère des secrets aléatoires (`0600`), sans jamais écraser ceux qui existent déjà :
    mot de passe PostgreSQL et un mot de passe Valkey par composant (`api`,
-   `orchestrator`, `worker_core`). Il écrit ensuite l'ACL Valkey, qui ne contient que leurs
-   empreintes ;
-5. valide la configuration Compose, construit les images `flowline-control` et
-   `flowline-worker-core`, puis valide la configuration FlowLine.
+   `orchestrator`, `worker_core`, `worker_ingest`). Il écrit ensuite l'ACL Valkey, qui ne
+   contient que leurs empreintes ;
+5. valide la configuration Compose, construit les images `flowline-control`,
+   `flowline-worker-core` et `flowline-worker-ingest`, puis valide la configuration FlowLine ;
+6. avec `--start` : démarre la stack, attend qu'elle soit saine et crée
+   `secrets/admin_token` s'il n'existe pas.
+
+Les images partent d'images de base épinglées par digest et des dépendances Python
+verrouillées par `uv.lock` : deux machines construisent les mêmes versions. Seul le paquet
+Debian `libmagic1` suit les mises à jour de sécurité de Debian 12 ; sa version est
+enregistrée à chaque extraction.
 
 Au démarrage, le service `migrate` applique les migrations de la base puis s'arrête. L'API
 et l'orchestrateur ne démarrent qu'après sa réussite, et refusent de fonctionner sur un
@@ -37,8 +59,9 @@ Il n'existe **aucun mot de passe par défaut**.
 
 ## Premier token administrateur
 
-L'API exige un token. Le premier est créé dans le conteneur `api`. Il n'est affiché
-qu'une fois, sur la sortie standard :
+L'API exige un token. `./install.sh --start` en crée un dans `secrets/admin_token`. Pour le
+créer à la main, dans le conteneur `api` (il n'est affiché qu'une fois, sur la sortie
+standard) :
 
 ```bash
 mkdir -p ~/.config/flowline && chmod 700 ~/.config/flowline
@@ -49,6 +72,18 @@ chmod 600 ~/.config/flowline/token
 
 Créez ensuite, avec ce token, des tokens moins privilégiés pour l'usage courant (`write`
 pour les analystes, `read` pour la consultation). Voir [CLI](cli.md).
+
+## CLI sur l'hôte
+
+La CLI n'a besoin que des dépendances de base (pas de base de données ni de serveur web) :
+
+```bash
+uv tool install --from . flowline          # depuis le dépôt cloné ; installe `flowline`
+export FLOWLINE_API_TOKEN_FILE="$PWD/secrets/admin_token"
+flowline status
+```
+
+Sans `uv tool install`, `uvx --from . flowline …` fonctionne aussi, sans rien installer.
 
 ## Vérification
 
@@ -62,10 +97,11 @@ curl http://127.0.0.1:8000/api/v1/ready      # base, schéma, queue, stockage
 Il arrête puis redémarre `worker-core`, puis **redémarre tous les services**. Ne le lancez
 pas sur une instance en production.
 
-## Mise à jour depuis la Phase 0
+## Mise à jour
 
-Relancez `./install.sh` : il crée les nouveaux répertoires et secrets sans toucher aux
-existants, puis régénère l'ACL Valkey. Ensuite : `docker compose up -d --wait`.
+Après un `git pull`, relancez `./install.sh --start` : il crée les nouveaux répertoires et
+secrets sans toucher aux existants, régénère l'ACL Valkey, reconstruit les images et
+redémarre la stack. Les migrations de la base sont appliquées au démarrage.
 
 ## Arrêt et démarrage
 
@@ -82,7 +118,7 @@ efface la base de données **et les preuves**.
 
 | Message | Cause | Action |
 |---|---|---|
-| `.env not found` | Fichier `.env` absent | `cp .env.example .env` |
+| `.env.example not found` | Copie incomplète du dépôt | Recloner le dépôt |
 | `cannot reach the Docker daemon` | Daemon arrêté ou droits insuffisants | Démarrer Docker, ajouter l'utilisateur au groupe adéquat |
 | `do not run install.sh as root` | Lancement via `sudo` | Relancer en utilisateur normal |
 | `FLOWLINE_UID ... differs from your uid` | `.env` recopié depuis un autre utilisateur | Vider `FLOWLINE_UID`/`FLOWLINE_GID` et relancer |

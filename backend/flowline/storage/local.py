@@ -12,6 +12,7 @@ from __future__ import annotations
 import errno
 import hashlib
 import os
+import shutil
 import stat
 from collections.abc import Iterator
 from pathlib import Path
@@ -20,7 +21,7 @@ from uuid import uuid4
 
 from flowline.core.errors import StorageError
 from flowline.core.models import validate_storage_key
-from flowline.storage.base import StorageBackend, StoredObject
+from flowline.storage.base import HEAD_BYTES, REMOVABLE_PREFIX, StorageBackend, StoredObject
 
 _CHUNK = 1024 * 1024
 OBJECT_MODE = 0o440
@@ -124,6 +125,68 @@ class LocalStorage(StorageBackend):
         if move:
             source.unlink(missing_ok=True)
         return StoredObject(key=key, size_bytes=size, sha256=digest)
+
+    def put_fd(
+        self, key: str, source_fd: int, *, sync_dir: bool = True
+    ) -> tuple[StoredObject, bytes]:
+        dest = self._path(key)
+        if not stat.S_ISREG(os.fstat(source_fd).st_mode):
+            raise StorageError("source must be a regular file")
+        self._mkdirs(dest.parent)
+        tmp = dest.parent / f".tmp-{uuid4().hex}"
+        digest = hashlib.sha256()
+        size = 0
+        head = b""
+        try:
+            dst_fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(dst_fd, "wb") as dst:
+                offset = 0
+                while chunk := os.pread(source_fd, _CHUNK, offset):
+                    offset += len(chunk)
+                    dst.write(chunk)
+                    digest.update(chunk)
+                    size += len(chunk)
+                    if len(head) < HEAD_BYTES:
+                        head = (head + chunk)[:HEAD_BYTES]
+                dst.flush()
+                os.fsync(dst.fileno())
+            tmp.chmod(OBJECT_MODE)
+            stored = StoredObject(key=key, size_bytes=size, sha256=digest.hexdigest())
+            try:
+                os.link(tmp, dest, follow_symlinks=False)
+            except FileExistsError:
+                existing = self.stat(key)
+                if existing != stored:
+                    raise StorageError(f"object already exists with other content: {key}") from None
+            if sync_dir:
+                self._fsync_dir(dest.parent)
+        except OSError as exc:
+            raise StorageError(f"cannot store {key}: {exc.strerror or exc}") from exc
+        finally:
+            tmp.unlink(missing_ok=True)
+        return stored, head
+
+    def sync_dirs(self, keys: list[str]) -> None:
+        """fsync the parent directories of objects stored with ``sync_dir=False``."""
+        for directory in sorted({self._path(k).parent for k in keys}):
+            self._fsync_dir(directory)
+
+    def remove_tree(self, prefix: str) -> int:
+        if not prefix.startswith(REMOVABLE_PREFIX) or prefix.rstrip("/") == "extracted":
+            raise StorageError("only extraction trees can be removed")
+        base = self._path(prefix)
+        if not base.exists():
+            return 0
+        if base.is_symlink() or not base.is_dir():
+            raise StorageError(f"not a directory: {prefix}")
+        count = sum(1 for _ in self.list(prefix))
+        if not shutil.rmtree.avoids_symlink_attacks:  # pragma: no cover - Linux has it
+            raise StorageError("safe recursive removal is not available on this platform")
+        try:
+            shutil.rmtree(base)
+        except OSError as exc:
+            raise StorageError(f"cannot remove {prefix}: {exc.strerror or exc}") from exc
+        return count
 
     @staticmethod
     def _copy(source: Path, target: Path) -> None:

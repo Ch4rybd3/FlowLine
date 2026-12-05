@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Annotated, Any
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints
 
 from flowline.auth.tokens import Scope
 from flowline.core.models import (
@@ -46,10 +46,28 @@ class CaseCreate(Strict):
     description: Annotated[str, StringConstraints(max_length=4096)] = ""
 
 
+# Never logged, stored or echoed: sent once to the queue under a single-use reference.
+ArchivePassword = Annotated[SecretStr, Field(min_length=1, max_length=1024)]
+ArchivePasswords = Annotated[
+    dict[UUID, ArchivePassword],
+    Field(
+        max_length=100,
+        description="Archive password per evidence id. Kept in the queue for a short time "
+        "(security.secrets.archive_secret_ttl_seconds), used once by the extraction, never "
+        "stored in the database, logs or job metadata.",
+    ),
+]
+
+
 class JobCreate(Strict):
     evidence_ids: Annotated[list[UUID], Field(min_length=1, max_length=100)]
     profile: Annotated[str, StringConstraints(pattern=IDENTIFIER_PATTERN)]
     priority: Annotated[int, Field(ge=0, le=100)] | None = None
+    archive_passwords: ArchivePasswords = Field(default_factory=dict)
+
+
+class RetryRequest(Strict):
+    archive_passwords: ArchivePasswords = Field(default_factory=dict)
 
 
 class JobDetail(BaseModel):
@@ -61,6 +79,67 @@ class RetryResponse(BaseModel):
     job: Job
     retried_task_ids: list[UUID]
     refused: list[str]
+
+
+class ExtractionInfo(BaseModel):
+    id: UUID
+    evidence_id: UUID
+    job_id: UUID
+    task_id: UUID
+    attempt_number: int
+    status: str
+    detected_format: str | None
+    encrypted: bool | None
+    entries: int
+    files_stored: int
+    bytes_stored: int
+    unrecognized_files: int = Field(
+        description="Extracted files matching no artifact family: reported, never processed."
+    )
+    family_counts: dict[str, int]
+    problems: int
+    tools: dict[str, str]
+    created_at: datetime
+    cleaned_at: datetime | None = Field(
+        description="When the extracted files were removed by the retention policy."
+    )
+    content_available: bool
+
+
+class InventoryItem(BaseModel):
+    id: int
+    path: str | None = Field(
+        description="Sanitized path in the extracted tree (None: not written)."
+    )
+    original_name: str = Field(description="Name as stored in the archive, escaped. Display only.")
+    entry_type: str
+    status: str
+    reason: str
+    size_bytes: int | None
+    declared_size: int | None
+    sha256: str | None = Field(description="Computed by FlowLine when the file was stored.")
+    link_target: str | None
+    mtime: datetime | None
+    mtime_raw: str | None
+    mtime_source: str
+    mime: str | None
+    description: str | None
+    depth: int
+    nested_in: str | None
+    renamed: bool
+    sanitized: bool
+    families: list[str]
+    unrecognized: bool
+    note: str
+    content_available: bool
+
+
+class InventoryPage(BaseModel):
+    extraction: ExtractionInfo | None
+    items: list[InventoryItem]
+    total: int
+    limit: int
+    offset: int
 
 
 class TokenCreate(Strict):

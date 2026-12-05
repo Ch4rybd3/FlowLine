@@ -18,7 +18,7 @@ expect() {
 }
 cond() { local desc="$1"; shift; if "$@"; then pass "$desc"; else fail "$desc"; fi; }
 
-services=(database queue api orchestrator worker-core)
+services=(database queue api orchestrator worker-core worker-ingest)
 
 for svc in "${services[@]}"; do
   cid="$(docker compose ps -q "$svc")"
@@ -48,23 +48,33 @@ case "$published" in
   *) fail "API published on loopback only ($published)" ;;
 esac
 
-check_not "worker has no outbound network access" \
-  docker compose exec -T worker-core python -c 'import socket; socket.create_connection(("1.1.1.1", 443), timeout=5)'
-check_not "worker cannot reach the database" \
-  docker compose exec -T worker-core python -c 'import socket; socket.create_connection(("database", 5432), timeout=5)'
-check "worker reaches the queue" \
-  docker compose exec -T worker-core python -c 'import socket; socket.create_connection(("queue", 6379), timeout=5)'
+for w in worker-core worker-ingest; do
+  check_not "$w has no outbound network access" \
+    docker compose exec -T "$w" python -c 'import socket; socket.create_connection(("1.1.1.1", 443), timeout=5)'
+  check_not "$w cannot reach the database" \
+    docker compose exec -T "$w" python -c 'import socket; socket.create_connection(("database", 5432), timeout=5)'
+  check "$w reaches the queue" \
+    docker compose exec -T "$w" python -c 'import socket; socket.create_connection(("queue", 6379), timeout=5)'
+done
 
-echo "worker isolation"
-worker_cid="$(docker compose ps -q worker-core)"
-expect "worker sees evidence read-only" 'evidence:false' \
-  docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data/store/evidence"}}evidence:{{.RW}}{{end}}{{end}}' "$worker_cid"
-check_not "worker cannot write evidence" \
-  docker compose exec -T worker-core sh -c 'touch /data/store/evidence/probe'
-check_not "worker does not see results or other staging areas" \
-  docker compose exec -T worker-core sh -c 'ls /data/store/results || ls /data/staging/worker_plaso || ls /data/incoming'
-check_not "worker has no database secret" \
-  docker compose exec -T worker-core sh -c 'ls /run/secrets/postgres_password'
+for w in worker-core worker-ingest; do
+  echo "worker isolation ($w)"
+  worker_cid="$(docker compose ps -q "$w")"
+  expect "sees evidence read-only" 'evidence:false' \
+    docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data/store/evidence"}}evidence:{{.RW}}{{end}}{{end}}' "$worker_cid"
+  check_not "cannot write evidence" \
+    docker compose exec -T "$w" sh -c 'touch /data/store/evidence/probe'
+  check_not "does not see results, extracted files, uploads or other staging areas" \
+    docker compose exec -T "$w" sh -c 'ls /data/store/results || ls /data/store/extracted || ls /data/staging/worker_plaso || ls /data/incoming'
+  check_not "has no database secret" \
+    docker compose exec -T "$w" sh -c 'ls /run/secrets/postgres_password'
+done
+check_not "worker-core cannot see the ingest staging area" \
+  docker compose exec -T worker-core sh -c 'ls /data/staging/worker_ingest'
+expect "ingest secret directory is a private tmpfs" '^tmpfs 700$' \
+  docker compose exec -T worker-ingest sh -c 'printf "%s %s\n" "$(stat -f -c %T /run/flowline-secrets)" "$(stat -c %a /run/flowline-secrets)"'
+check_not "ingest secret directory is not executable" \
+  docker compose exec -T worker-ingest sh -c 'cp /bin/true /run/flowline-secrets/x && /run/flowline-secrets/x; s=$?; rm -f /run/flowline-secrets/x; exit $s'
 
 echo "queue access control"
 expect "unauthenticated client cannot write" 'NOAUTH|NOPERM' \
@@ -91,6 +101,21 @@ if [[ -r secrets/valkey_worker_core_password ]]; then
   expect "worker user cannot publish events" 'NOPERM' wcli PUBLISH flowline:events:cancel x
   expect "worker user cannot kill client connections" 'NOPERM' wcli CLIENT KILL TYPE normal
   expect "worker user cannot read keys" 'NOPERM' wcli GET flowline:secret:probe
+  expect "worker_core user cannot consume archive secrets" 'NOPERM' wcli GETDEL flowline:secret:probe
+fi
+
+if [[ -r secrets/valkey_api_password && -r secrets/valkey_worker_ingest_password ]]; then
+  acli() { docker compose exec -T -e REDISCLI_AUTH="$(cat secrets/valkey_api_password)" queue valkey-cli --user api "$@"; }
+  icli() { docker compose exec -T -e REDISCLI_AUTH="$(cat secrets/valkey_worker_ingest_password)" queue valkey-cli --user worker_ingest "$@"; }
+  probe="flowline:secret:sec_verify_deployment_probe_0000000000000"
+  expect "api user can store a secret" '^OK$' acli SET "$probe" x EX 60 NX
+  expect "api user cannot read a secret back" 'NOPERM' acli GET "$probe"
+  expect "api user cannot write outside the secrets namespace" 'NOPERM' acli SET flowline:q:worker_ingest x
+  expect "ingest user cannot read a secret without consuming it" 'NOPERM' icli GET "$probe"
+  expect "ingest user consumes a secret once" '^x$' icli GETDEL "$probe"
+  expect "a consumed secret is gone" '^$' icli GETDEL "$probe"
+  expect "ingest user cannot list keys" 'NOPERM' icli KEYS 'flowline:secret:*'
+  expect "ingest user cannot read another worker's stream" 'NOPERM' icli XRANGE flowline:q:worker_core - +
 fi
 
 echo "api"

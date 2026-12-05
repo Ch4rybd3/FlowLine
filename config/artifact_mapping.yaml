@@ -33,8 +33,9 @@ families:
     path_globs: ["**/places.sqlite"]
     magic_hex: "53514c69746520666f726d6174203300"
   - id: linux_logs
-    description: Linux system logs collected by UAC or similar
-    path_globs: ["**/var/log/*"]
+    description: Linux system logs collected by UAC or similar (including subdirectories
+      such as the systemd journal, var/log/journal/<machine-id>/*.journal)
+    path_globs: ["**/var/log/**"]
   - id: memory_image
     description: Memory image submitted as an evidence item
     evidence_kinds: [memory_image]

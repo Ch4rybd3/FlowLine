@@ -9,8 +9,13 @@ Top-level prefixes are separated by nature so that deployments can mount them
 independently (evidence read-only for workers):
 
     evidence/<case_id>/<evidence_id>/original
-    inventory/<case_id>/<evidence_id>.json
     results/<case_id>/<job_id>/<engine_id>/<task_id>/attempt-<n>/<relative path>
+    extracted/<case_id>/<evidence_id>/<task_id>/attempt-<n>/<relative path>
+
+``extracted/`` holds the files extracted from collection archives (ADR-0017):
+derived, reproducible data, removed according to the retention policy, and kept
+apart so that analysis workers can mount it read-only. The inventory itself is
+a native output of the ingest task (``results/``) and rows in the database.
 """
 
 from __future__ import annotations
@@ -25,6 +30,8 @@ from uuid import UUID
 from flowline.core.models import is_safe_identifier, validate_storage_key
 
 LAYOUT_VERSION = 2  # ADR-0015
+HEAD_BYTES = 64  # bytes kept to match file signatures (artifact_mapping magic_hex)
+REMOVABLE_PREFIX = "extracted/"
 
 
 @dataclass(frozen=True)
@@ -49,6 +56,22 @@ class StorageBackend(ABC):
         """
 
     @abstractmethod
+    def put_fd(
+        self, key: str, source_fd: int, *, sync_dir: bool = True
+    ) -> tuple[StoredObject, bytes]:
+        """Copy an already opened (and checked) regular file into a new object, hashing
+        the bytes while copying. Returns the object and its first bytes (signature).
+
+        Used for files produced by untrusted processes: the object is always a new
+        file, never a link to the source. Storing the same key again succeeds only
+        if the existing object has the same content (resumed import)."""
+
+    @abstractmethod
+    def remove_tree(self, prefix: str) -> int:
+        """Remove every object under an ``extracted/`` prefix (retention policy).
+        Returns the number of files removed. Other prefixes are refused."""
+
+    @abstractmethod
     def open_read(self, key: str) -> BinaryIO:
         """Open a stored object for reading."""
 
@@ -65,7 +88,7 @@ class StorageBackend(ABC):
 
 
 class Layout:
-    """Builds storage keys for the logical layout (version 1)."""
+    """Builds storage keys for the logical layout (version 2, ADR-0015, ADR-0017)."""
 
     @staticmethod
     def _key(*parts: str) -> str:
@@ -76,8 +99,14 @@ class Layout:
         return cls._key("evidence", str(case_id), str(evidence_id), "original")
 
     @classmethod
-    def inventory(cls, case_id: UUID, evidence_id: UUID) -> str:
-        return cls._key("inventory", str(case_id), f"{evidence_id}.json")
+    def extraction_prefix(
+        cls, case_id: UUID, evidence_id: UUID, task_id: UUID, attempt: int
+    ) -> str:
+        if attempt < 1:
+            raise ValueError("attempt numbers start at 1")
+        return cls._key(
+            "extracted", str(case_id), str(evidence_id), str(task_id), f"attempt-{attempt}"
+        )
 
     @classmethod
     def attempt_prefix(

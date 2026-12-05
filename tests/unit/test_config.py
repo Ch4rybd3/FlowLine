@@ -23,12 +23,16 @@ def test_shipped_configuration_is_valid() -> None:
 
 
 def test_no_forensic_engine_is_enabled_or_integrated_yet() -> None:
-    """Only the integrity check (sha256sum, not a parser) is integrated in Phase 1."""
+    """Only non-parser engines are integrated in Phase 2: the integrity check
+    (sha256sum) and ingest (identification and archive extraction, ADR-0014)."""
     cfg = load_config(CONFIG_DIR)
     enabled = [e.id for e in cfg.engines.engines if e.enabled]
-    assert enabled == ["integrity_check"]
-    others = [e for e in cfg.engines.engines if e.id != "integrity_check"]
+    assert enabled == ["integrity_check", "ingest"]
+    others = [e for e in cfg.engines.engines if e.id not in enabled]
     assert all(e.integration_status.value == "planned" for e in others)
+    # Only ingest may produce extracted trees and receive archive passwords.
+    assert [e.id for e in cfg.engines.engines if "extraction" in e.produces] == ["ingest"]
+    assert [e.id for e in cfg.engines.engines if e.accepts_secrets] == ["ingest"]
 
 
 def test_pre_task_must_reference_a_declared_engine(config_copy: Path) -> None:

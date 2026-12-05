@@ -408,6 +408,16 @@
             ],
             "title": "Declared Extension"
           },
+          "declared_kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvidenceKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "detected_format": {
             "anyOf": [
               {
@@ -507,6 +517,139 @@
         "title": "EvidenceKind",
         "type": "string"
       },
+      "ExtractionInfo": {
+        "properties": {
+          "attempt_number": {
+            "title": "Attempt Number",
+            "type": "integer"
+          },
+          "bytes_stored": {
+            "title": "Bytes Stored",
+            "type": "integer"
+          },
+          "cleaned_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the extracted files were removed by the retention policy.",
+            "title": "Cleaned At"
+          },
+          "content_available": {
+            "title": "Content Available",
+            "type": "boolean"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "detected_format": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detected Format"
+          },
+          "encrypted": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Encrypted"
+          },
+          "entries": {
+            "title": "Entries",
+            "type": "integer"
+          },
+          "evidence_id": {
+            "format": "uuid",
+            "title": "Evidence Id",
+            "type": "string"
+          },
+          "family_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Family Counts",
+            "type": "object"
+          },
+          "files_stored": {
+            "title": "Files Stored",
+            "type": "integer"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "job_id": {
+            "format": "uuid",
+            "title": "Job Id",
+            "type": "string"
+          },
+          "problems": {
+            "title": "Problems",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "task_id": {
+            "format": "uuid",
+            "title": "Task Id",
+            "type": "string"
+          },
+          "tools": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Tools",
+            "type": "object"
+          },
+          "unrecognized_files": {
+            "description": "Extracted files matching no artifact family: reported, never processed.",
+            "title": "Unrecognized Files",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "evidence_id",
+          "job_id",
+          "task_id",
+          "attempt_number",
+          "status",
+          "detected_format",
+          "encrypted",
+          "entries",
+          "files_stored",
+          "bytes_stored",
+          "unrecognized_files",
+          "family_counts",
+          "problems",
+          "tools",
+          "created_at",
+          "cleaned_at",
+          "content_available"
+        ],
+        "title": "ExtractionInfo",
+        "type": "object"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -518,6 +661,248 @@
           }
         },
         "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "InventoryItem": {
+        "properties": {
+          "content_available": {
+            "title": "Content Available",
+            "type": "boolean"
+          },
+          "declared_size": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Declared Size"
+          },
+          "depth": {
+            "title": "Depth",
+            "type": "integer"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "entry_type": {
+            "title": "Entry Type",
+            "type": "string"
+          },
+          "families": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Families",
+            "type": "array"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "link_target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Link Target"
+          },
+          "mime": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mime"
+          },
+          "mtime": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mtime"
+          },
+          "mtime_raw": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mtime Raw"
+          },
+          "mtime_source": {
+            "title": "Mtime Source",
+            "type": "string"
+          },
+          "nested_in": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nested In"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "original_name": {
+            "description": "Name as stored in the archive, escaped. Display only.",
+            "title": "Original Name",
+            "type": "string"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Sanitized path in the extracted tree (None: not written).",
+            "title": "Path"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "renamed": {
+            "title": "Renamed",
+            "type": "boolean"
+          },
+          "sanitized": {
+            "title": "Sanitized",
+            "type": "boolean"
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Computed by FlowLine when the file was stored.",
+            "title": "Sha256"
+          },
+          "size_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size Bytes"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "unrecognized": {
+            "title": "Unrecognized",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "path",
+          "original_name",
+          "entry_type",
+          "status",
+          "reason",
+          "size_bytes",
+          "declared_size",
+          "sha256",
+          "link_target",
+          "mtime",
+          "mtime_raw",
+          "mtime_source",
+          "mime",
+          "description",
+          "depth",
+          "nested_in",
+          "renamed",
+          "sanitized",
+          "families",
+          "unrecognized",
+          "note",
+          "content_available"
+        ],
+        "title": "InventoryItem",
+        "type": "object"
+      },
+      "InventoryPage": {
+        "properties": {
+          "extraction": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExtractionInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/InventoryItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "extraction",
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "title": "InventoryPage",
         "type": "object"
       },
       "Job": {
@@ -631,6 +1016,22 @@
       "JobCreate": {
         "additionalProperties": false,
         "properties": {
+          "archive_passwords": {
+            "additionalProperties": {
+              "format": "password",
+              "maxLength": 1024,
+              "minLength": 1,
+              "type": "string",
+              "writeOnly": true
+            },
+            "description": "Archive password per evidence id. Kept in the queue for a short time (security.secrets.archive_secret_ttl_seconds), used once by the extraction, never stored in the database, logs or job metadata.",
+            "maxProperties": 100,
+            "propertyNames": {
+              "format": "uuid"
+            },
+            "title": "Archive Passwords",
+            "type": "object"
+          },
           "evidence_ids": {
             "items": {
               "format": "uuid",
@@ -807,6 +1208,15 @@
             "title": "Reason",
             "type": "string"
           },
+          "stage": {
+            "default": "analysis",
+            "enum": [
+              "pre_task",
+              "analysis"
+            ],
+            "title": "Stage",
+            "type": "string"
+          },
           "status": {
             "$ref": "#/components/schemas/PlanEntryStatus"
           },
@@ -889,6 +1299,29 @@
           "checks"
         ],
         "title": "ReadyResponse",
+        "type": "object"
+      },
+      "RetryRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "archive_passwords": {
+            "additionalProperties": {
+              "format": "password",
+              "maxLength": 1024,
+              "minLength": 1,
+              "type": "string",
+              "writeOnly": true
+            },
+            "description": "Archive password per evidence id. Kept in the queue for a short time (security.secrets.archive_secret_ttl_seconds), used once by the extraction, never stored in the database, logs or job metadata.",
+            "maxProperties": 100,
+            "propertyNames": {
+              "format": "uuid"
+            },
+            "title": "Archive Passwords",
+            "type": "object"
+          }
+        },
+        "title": "RetryRequest",
         "type": "object"
       },
       "RetryResponse": {
@@ -1926,6 +2359,24 @@
               "title": "Filename",
               "type": "string"
             }
+          },
+          {
+            "description": "Kind stated by the analyst (optional). The detected kind is set by the ingest pre-task from the content; a difference is reported, never trusted blindly.",
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/EvidenceKind"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Kind stated by the analyst (optional). The detected kind is set by the ingest pre-task from the content; a difference is reported, never trusted blindly.",
+              "title": "Kind"
+            }
           }
         ],
         "requestBody": {
@@ -2170,6 +2621,244 @@
         ]
       }
     },
+    "/api/v1/evidence/{evidence_id}/extractions": {
+      "get": {
+        "operationId": "list_extractions_api_v1_evidence__evidence_id__extractions_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evidence_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Evidence Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ExtractionInfo"
+                  },
+                  "title": "Response List Extractions Api V1 Evidence  Evidence Id  Extractions Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Extractions (ingest runs) of an evidence item, latest first",
+        "tags": [
+          "inventory"
+        ]
+      }
+    },
+    "/api/v1/evidence/{evidence_id}/inventory": {
+      "get": {
+        "operationId": "get_inventory_api_v1_evidence__evidence_id__inventory_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evidence_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Evidence Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "extraction_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Extraction Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "family",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[a-z][a-z0-9_]{0,63}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Family"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[a-z_]{1,32}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "description": "true: only files matching no artifact family (reported, not processed).",
+            "in": "query",
+            "name": "unrecognized",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "true: only files matching no artifact family (reported, not processed).",
+              "title": "Unrecognized"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InventoryPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Inventory of an evidence item (latest extraction by default)",
+        "tags": [
+          "inventory"
+        ]
+      }
+    },
+    "/api/v1/extractions/{extraction_id}/purge": {
+      "post": {
+        "description": "Frees the storage used by extracted files, for example those kept after a job\nthat did not succeed (``storage.retention.work_cleanup``). The evidence, the\ninventory, the hashes and the native outputs are never removed.",
+        "operationId": "purge_extraction_api_v1_extractions__extraction_id__purge_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "extraction_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Extraction Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExtractionInfo"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Remove the extracted files of a finished job (inventory and hashes are kept)",
+        "tags": [
+          "inventory"
+        ]
+      }
+    },
     "/api/v1/health": {
       "get": {
         "operationId": "health_api_v1_health_get",
@@ -2192,6 +2881,46 @@
         "summary": "Liveness probe",
         "tags": [
           "system"
+        ]
+      }
+    },
+    "/api/v1/inventory/{item_id}/content": {
+      "get": {
+        "operationId": "download_inventory_item_api_v1_inventory__item_id__content_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Download an extracted file (always as an attachment, never rendered)",
+        "tags": [
+          "inventory"
         ]
       }
     },
@@ -2345,6 +3074,7 @@
     },
     "/api/v1/jobs/{job_id}/retry": {
       "post": {
+        "description": "Retry failed tasks. An archive password (new or corrected) can be given per\nevidence item: it is used by the retried extraction of that item.",
         "operationId": "retry_job_api_v1_jobs__job_id__retry_post",
         "parameters": [
           {
@@ -2358,6 +3088,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RetryRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {

@@ -11,9 +11,11 @@ be run inside the API container (bootstrap: migrations, first admin token).
 
 from __future__ import annotations
 
+import getpass
 import hashlib
 import json
 import os
+import stat
 import sys
 import time
 from collections.abc import Iterator
@@ -249,14 +251,25 @@ def _file_chunks(path: Path, digest: Any) -> Iterator[bytes]:
 def evidence_upload(
     case_id: str,
     path: Annotated[Path, typer.Argument(exists=True, dir_okay=False, readable=True)],
+    kind: Annotated[
+        str | None,
+        typer.Option(
+            "--kind",
+            help="Declared kind (archive, disk_image, memory_image, file, ...). Optional: the "
+            "kind is detected from the content, a difference is reported.",
+        ),
+    ] = None,
     as_json: JsonFlag = False,
 ) -> None:
     """Upload an evidence file. The SHA-256 computed locally is checked against the server's."""
     digest = hashlib.sha256()
+    params = {"filename": path.name}
+    if kind:
+        params["kind"] = kind
     data = call(
         "POST",
         f"/cases/{case_id}/evidence",
-        params={"filename": path.name},
+        params=params,
         content=_file_chunks(path, digest),
         headers={"Content-Type": "application/octet-stream"},
         timeout=None,
@@ -280,18 +293,83 @@ def evidence_list(case_id: str, as_json: JsonFlag = False) -> None:
     )
 
 
+MAX_PASSWORD_FILE_BYTES = 1024
+
+PasswordFor = Annotated[
+    list[str] | None,
+    typer.Option(
+        "--password-for",
+        help="Evidence id of an encrypted archive: its password is asked interactively "
+        "(hidden input). Repeatable.",
+    ),
+]
+PasswordFile = Annotated[
+    list[str] | None,
+    typer.Option(
+        "--password-file",
+        help="EVIDENCE_ID=PATH: read the archive password from a file readable by its owner "
+        "only (mode 0600 or 0400). Repeatable. A password is never accepted as an argument.",
+    ),
+]
+
+
+def _read_password_file(path: Path) -> str:
+    """The whole file is the password, except one trailing newline."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as exc:
+        fail(f"cannot open password file {path}: {exc.strerror}")
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            fail(f"password file is not a regular file: {path}")
+        if st.st_mode & 0o077:
+            fail(f"password file {path} must be readable by its owner only (chmod 600)")
+        raw = os.read(fd, MAX_PASSWORD_FILE_BYTES + 1)
+    finally:
+        os.close(fd)
+    if len(raw) > MAX_PASSWORD_FILE_BYTES:
+        fail(f"password file too large: {path}")
+    value = raw.decode("utf-8", errors="strict").removesuffix("\n").removesuffix("\r")
+    if not value:
+        fail(f"password file is empty: {path}")
+    return value
+
+
+def _archive_passwords(prompt_for: list[str] | None, files: list[str] | None) -> dict[str, str]:
+    passwords: dict[str, str] = {}
+    for item in files or []:
+        evidence_id, sep, path = item.partition("=")
+        if not sep or not evidence_id or not path:
+            fail("--password-file expects EVIDENCE_ID=PATH")
+        passwords[evidence_id] = _read_password_file(Path(path))
+    for evidence_id in prompt_for or []:
+        if not sys.stdin.isatty():
+            fail("--password-for needs an interactive terminal: use --password-file")
+        value = getpass.getpass(f"Archive password for evidence {evidence_id}: ")
+        if not value:
+            fail("empty password")
+        passwords[evidence_id] = value
+    return passwords
+
+
 @job_app.command("create")
 def job_create(
     case_id: str,
     evidence: Annotated[list[str], typer.Option("--evidence", help="Evidence id (repeatable).")],
     profile: Annotated[str, typer.Option("--profile")] = "standard",
     priority: Annotated[int | None, typer.Option("--priority", min=0, max=100)] = None,
+    password_for: PasswordFor = None,
+    password_file: PasswordFile = None,
     as_json: JsonFlag = False,
 ) -> None:
     """Create a job on evidence items with an analysis profile."""
     body: dict[str, Any] = {"evidence_ids": evidence, "profile": profile}
     if priority is not None:
         body["priority"] = priority
+    passwords = _archive_passwords(password_for, password_file)
+    if passwords:
+        body["archive_passwords"] = passwords
     data = call("POST", f"/cases/{case_id}/jobs", json=body)
     emit(data, as_json, [f"job {data['id']} created ({data['status']})"])
 
@@ -358,12 +436,105 @@ def job_cancel(job_id: str) -> None:
 
 
 @job_app.command("retry")
-def job_retry(job_id: str) -> None:
-    """Retry the failed tasks of a finished job (new attempts, previous ones are kept)."""
-    data = call("POST", f"/jobs/{job_id}/retry")
+def job_retry(
+    job_id: str, password_for: PasswordFor = None, password_file: PasswordFile = None
+) -> None:
+    """Retry the failed tasks of a finished job (new attempts, previous ones are kept).
+    A (corrected) archive password can be given for a failed extraction."""
+    passwords = _archive_passwords(password_for, password_file)
+    data = call("POST", f"/jobs/{job_id}/retry", json={"archive_passwords": passwords})
     typer.echo(f"job {job_id}: {len(data['retried_task_ids'])} task(s) retried")
     for refusal in data["refused"]:
         typer.echo(f"  not retried: {refusal}")
+
+
+@evidence_app.command("show")
+def evidence_show(evidence_id: str, as_json: JsonFlag = False) -> None:
+    """Show an evidence item, its detected format and its extractions."""
+    data = call("GET", f"/evidence/{evidence_id}")
+    extractions = call("GET", f"/evidence/{evidence_id}/extractions")
+    lines = [
+        f"evidence {data['id']}: {data['original_filename']}",
+        f"  sha256 {data['sha256']}  size {data['size_bytes']}",
+        f"  kind {data['kind']} (declared: {data.get('declared_kind') or '-'})"
+        f"  format {data.get('detected_format') or '-'}"
+        + ("  FORMAT MISMATCH" if data.get("format_mismatch") else "")
+        + ("  encrypted" if data.get("encrypted") else ""),
+    ]
+    for e in extractions:
+        lines.append(
+            f"  extraction attempt {e['attempt_number']}: {e['status']}, "
+            f"{e['files_stored']} files, {e['unrecognized_files']} unrecognized, "
+            f"{e['problems']} problems"
+            + ("" if e["content_available"] else ", extracted files removed")
+        )
+        for family, count in sorted(e["family_counts"].items()):
+            lines.append(f"    {family}: {count}")
+    emit({"evidence": data, "extractions": extractions}, as_json, lines)
+
+
+@evidence_app.command("purge-extracted")
+def evidence_purge_extracted(
+    evidence_id: str,
+    keep_latest: Annotated[
+        bool, typer.Option("--keep-latest", help="Keep the files of the latest extraction.")
+    ] = False,
+) -> None:
+    """Remove the extracted files of finished jobs (admin). The evidence, the inventory
+    and the hashes are kept: only downloading extracted files is no longer possible."""
+    extractions = call("GET", f"/evidence/{evidence_id}/extractions")
+    targets = [e for e in extractions if e["content_available"]]
+    if keep_latest and extractions and extractions[0]["content_available"]:
+        targets = targets[1:]
+    if not targets:
+        typer.echo("nothing to remove")
+        return
+    freed = 0
+    for e in targets:
+        call("POST", f"/extractions/{e['id']}/purge")
+        freed += e["bytes_stored"]
+        typer.echo(f"extraction {e['id']} (attempt {e['attempt_number']}): files removed")
+    typer.echo(f"{len(targets)} extraction(s), about {freed / 1024**3:.2f} GiB freed")
+
+
+@evidence_app.command("inventory")
+def evidence_inventory(
+    evidence_id: str,
+    family: Annotated[str | None, typer.Option("--family")] = None,
+    unrecognized: Annotated[
+        bool, typer.Option("--unrecognized", help="Only files matching no artifact family.")
+    ] = False,
+    entry_status: Annotated[
+        str | None, typer.Option("--status", help="extracted, skipped or failed.")
+    ] = None,
+    limit: Annotated[int, typer.Option("--limit", min=1, max=1000)] = 200,
+    offset: Annotated[int, typer.Option("--offset", min=0)] = 0,
+    as_json: JsonFlag = False,
+) -> None:
+    """List the inventory of the latest extraction of an evidence item."""
+    params: dict[str, Any] = {"limit": limit, "offset": offset}
+    if family:
+        params["family"] = family
+    if unrecognized:
+        params["unrecognized"] = "true"
+    if entry_status:
+        params["status"] = entry_status
+    data = call("GET", f"/evidence/{evidence_id}/inventory", params=params)
+    if data["extraction"] is None:
+        emit(data, as_json, ["no extraction for this evidence item yet"])
+        return
+
+    def label(i: dict[str, Any]) -> str:
+        return ",".join(i["families"]) or ("UNRECOGNIZED" if i["unrecognized"] else "-")
+
+    lines = [
+        f"{i['status']:<10} {label(i):<28} "
+        f"{i['size_bytes'] if i['size_bytes'] is not None else '-':>12}  "
+        f"{i['path'] or i['original_name']}" + (f"  [{i['reason']}]" if i["reason"] else "")
+        for i in data["items"]
+    ]
+    lines.append(f"{len(data['items'])} of {data['total']} entries")
+    emit(data, as_json, lines)
 
 
 @artifact_app.command("list")

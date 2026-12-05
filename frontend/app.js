@@ -101,14 +101,18 @@ async function viewCase(caseId) {
   ]);
 
   const fileInput = el("input", { type: "file", required: "" });
-  const upload = el("form", { class: "inline" }, fileInput, el("button", { type: "submit" }, "Téléverser"));
+  const kindSelect = el("select", { title: "Type déclaré (facultatif) : le type réel est détecté depuis le contenu" },
+    el("option", { value: "" }, "Type : détection automatique"),
+    KINDS.map((k) => el("option", { value: k }, k)));
+  const upload = el("form", { class: "inline" }, fileInput, kindSelect, el("button", { type: "submit" }, "Téléverser"));
   upload.addEventListener("submit", async (event) => {
     event.preventDefault();
     const file = fileInput.files[0];
     if (!file) return;
     say(`Téléversement de ${file.name}…`);
     try {
-      await api(`/cases/${caseId}/evidence?filename=${encodeURIComponent(file.name)}`, {
+      const kind = kindSelect.value ? `&kind=${encodeURIComponent(kindSelect.value)}` : "";
+      await api(`/cases/${caseId}/evidence?filename=${encodeURIComponent(file.name)}${kind}`, {
         method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file,
       });
       say("Preuve enregistrée (SHA-256 calculé côté serveur).");
@@ -117,6 +121,8 @@ async function viewCase(caseId) {
   });
 
   const checks = evidence.items.map((e) => el("input", { type: "checkbox", value: e.id }));
+  // Archive passwords: sent once with the job, never stored by the UI.
+  const passwords = evidence.items.map(() => passwordInput());
   const profileSelect = el("select", {}, profiles.map((p) => el("option", { value: p.id }, `${p.id} (v${p.version})`)));
   const jobForm = el("form", { class: "inline" }, el("label", {}, "Profil ", profileSelect),
     el("button", { type: "submit" }, "Lancer un job sur les preuves cochées"));
@@ -124,10 +130,13 @@ async function viewCase(caseId) {
     event.preventDefault();
     const ids = checks.filter((c) => c.checked).map((c) => c.value);
     if (!ids.length) { say("Cochez au moins une preuve.", true); return; }
+    const archivePasswords = collectPasswords(checks.map((c, i) => [c.checked ? c.value : null, passwords[i]]));
     try {
-      const job = await postJSON(`/cases/${caseId}/jobs`, { evidence_ids: ids, profile: profileSelect.value });
+      const job = await postJSON(`/cases/${caseId}/jobs`,
+        { evidence_ids: ids, profile: profileSelect.value, archive_passwords: archivePasswords });
       await viewJob(job.id);
     } catch (err) { say(err.message, true); }
+    finally { passwords.forEach((p) => { p.value = ""; }); }
   });
 
   show(
@@ -135,9 +144,12 @@ async function viewCase(caseId) {
       el("p", { class: "muted" }, kase.description || ""),
       el("button", { type: "button", onclick: viewCases }, "← Investigations")),
     el("section", {}, el("h2", {}, "Preuves"), upload,
-      table(["", "Nom d'origine", "Taille", "SHA-256", "Déposée le"], evidence.items.map((e, i) => [
-        checks[i], e.original_filename, String(e.size_bytes), el("span", { class: "mono" }, e.sha256), fmtDate(e.ingested_at),
-      ])), jobForm),
+      table(["", "Nom d'origine", "Taille", "SHA-256", "Type détecté", "Mot de passe d'archive", "Déposée le", ""],
+        evidence.items.map((e, i) => [
+          checks[i], e.original_filename, String(e.size_bytes), el("span", { class: "mono" }, e.sha256),
+          kindLabel(e), passwords[i], fmtDate(e.ingested_at),
+          el("button", { type: "button", onclick: () => viewInventory(e.id, caseId) }, "Inventaire"),
+        ])), jobForm),
     el("section", {}, el("h2", {}, "Jobs"),
       table(["Créé le", "Profil", "Statut", "Raison", ""], jobs.items.map((j) => [
         fmtDate(j.created_at), `${j.profile} v${j.profile_version}`, statusCell(j.status), j.status_reason,
@@ -145,12 +157,39 @@ async function viewCase(caseId) {
       ]))));
 }
 
+const KINDS = ["archive", "disk_image", "memory_image", "file", "directory_export"];
+
+function passwordInput() {
+  return el("input", { type: "password", autocomplete: "off", placeholder: "si chiffrée", size: "12" });
+}
+
+function collectPasswords(pairs) {
+  const out = {};
+  for (const [evidenceId, input] of pairs) {
+    if (evidenceId && input.value) out[evidenceId] = input.value;
+  }
+  return out;
+}
+
+function kindLabel(e) {
+  const parts = [e.kind];
+  if (e.detected_format) parts.push(e.detected_format);
+  if (e.declared_kind) parts.push(`déclaré : ${e.declared_kind}`);
+  if (e.encrypted) parts.push("chiffrée");
+  const text = parts.join(" · ");
+  return e.format_mismatch ? el("span", { class: "warn", title: "Le contenu ne correspond pas à l'extension ou au type déclaré" }, text + " ⚠") : text;
+}
+
 async function download(artifact) {
+  await saveDownload(`/artifacts/${artifact.id}/content`, artifact.storage_key.split("/").pop());
+}
+
+async function saveDownload(path, filename) {
   try {
-    const response = await api(`/artifacts/${artifact.id}/content`);
+    const response = await api(path);
     const blob = await response.blob();
     const url = URL.createObjectURL(blob);
-    const link = el("a", { href: url, download: artifact.storage_key.split("/").pop() });
+    const link = el("a", { href: url, download: filename });
     document.body.append(link);
     link.click();
     link.remove();
@@ -168,8 +207,17 @@ async function viewJob(jobId) {
       try { await postJSON(`/jobs/${jobId}/cancel`); await viewJob(jobId); } catch (err) { say(err.message, true); }
     } }, "Annuler"),
     el("button", { type: "button", onclick: async () => {
-      try { await postJSON(`/jobs/${jobId}/retry`); await viewJob(jobId); } catch (err) { say(err.message, true); }
+      const archivePasswords = collectPasswords(job.evidence_ids.map((id, i) => [id, retryPasswords[i]]));
+      try { await postJSON(`/jobs/${jobId}/retry`, { archive_passwords: archivePasswords }); await viewJob(jobId); }
+      catch (err) { say(err.message, true); }
+      finally { retryPasswords.forEach((p) => { p.value = ""; }); }
     } }, "Relancer les tâches en échec"));
+  const retryPasswords = job.evidence_ids.map(() => passwordInput());
+  const retryBox = el("details", {}, el("summary", {}, "Mot de passe d'archive pour la relance (facultatif)"),
+    table(["Preuve", "Mot de passe", ""], job.evidence_ids.map((id, i) => [
+      el("span", { class: "mono" }, id), retryPasswords[i],
+      el("button", { type: "button", onclick: () => viewInventory(id, job.case_id) }, "Inventaire"),
+    ])));
   const attemptRows = [];
   for (const task of detail.tasks) {
     if (!task.attempts.length) {
@@ -184,13 +232,16 @@ async function viewJob(jobId) {
     }
   }
   show(
-    el("section", {}, el("h2", {}, "Job"), actions,
+    el("section", {}, el("h2", {}, "Job"), actions, retryBox,
       table(["Statut", "Raison", "Profil", "Créé", "Démarré", "Terminé"], [[
         statusCell(job.status), job.status_reason, `${job.profile} v${job.profile_version}`,
         fmtDate(job.created_at), fmtDate(job.started_at), fmtDate(job.finished_at),
       ]])),
     el("section", {}, el("h2", {}, "Plan d'exécution"),
-      table(["Moteur", "Décision", "Raison"], job.plan.map((p) => [p.engine_id, p.status, p.reason]))),
+      table(["Étape", "Moteur", "Preuve", "Décision", "Raison"], job.plan.map((p) => [
+        p.stage === "pre_task" ? "pré-traitement" : "analyse", p.engine_id,
+        el("span", { class: "mono" }, (p.evidence_id || "").slice(0, 8)), p.status, p.reason,
+      ]))),
     el("section", {}, el("h2", {}, "Tâches et tentatives"),
       table(["Moteur", "Tentative", "Statut", "Erreurs", "Version", "Invocation"], attemptRows)),
     el("section", {}, el("h2", {}, "Artefacts (sorties natives et logs)"),
@@ -202,6 +253,61 @@ async function viewJob(jobId) {
   if (ACTIVE.has(job.status)) {
     pollTimer = setTimeout(() => viewJob(jobId).catch((err) => say(err.message, true)), 2000);
   }
+}
+
+async function viewInventory(evidenceId, caseId, filters = {}) {
+  stopPolling();
+  const params = new URLSearchParams({ limit: "200", offset: String(filters.offset || 0) });
+  if (filters.family) params.set("family", filters.family);
+  if (filters.unrecognized) params.set("unrecognized", "true");
+  const [evidence, inv] = await Promise.all([
+    getJSON(`/evidence/${evidenceId}`), getJSON(`/evidence/${evidenceId}/inventory?${params}`),
+  ]);
+  const back = el("button", { type: "button", onclick: () => viewCase(caseId) }, "← Investigation");
+  const header = el("section", {}, el("h2", {}, `Inventaire — ${evidence.original_filename}`), back,
+    el("p", {}, kindLabel(evidence)));
+  const x = inv.extraction;
+  if (!x) {
+    show(header, el("section", {}, el("p", { class: "muted" }, "Aucune extraction pour cette preuve (lancez un job).")));
+    return;
+  }
+  const families = Object.entries(x.family_counts);
+  const familySelect = el("select", {}, el("option", { value: "" }, "Toutes les familles"),
+    families.map(([f, n]) => el("option", { value: f }, `${f} (${n})`)));
+  familySelect.value = filters.family || "";
+  const onlyUnknown = el("input", { type: "checkbox" });
+  onlyUnknown.checked = Boolean(filters.unrecognized);
+  const filterForm = el("form", { class: "inline" }, familySelect,
+    el("label", {}, onlyUnknown, " Non reconnus uniquement"), el("button", { type: "submit" }, "Filtrer"));
+  filterForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    viewInventory(evidenceId, caseId, { family: familySelect.value, unrecognized: onlyUnknown.checked })
+      .catch((err) => say(err.message, true));
+  });
+  const offset = filters.offset || 0;
+  const pager = el("div", { class: "inline" },
+    offset > 0 ? el("button", { type: "button", onclick: () => viewInventory(evidenceId, caseId, { ...filters, offset: Math.max(0, offset - inv.limit) }) }, "← Précédents") : null,
+    `${offset + 1}–${offset + inv.items.length} sur ${inv.total}`,
+    offset + inv.items.length < inv.total ? el("button", { type: "button", onclick: () => viewInventory(evidenceId, caseId, { ...filters, offset: offset + inv.limit }) }, "Suivants →") : null);
+  show(header,
+    el("section", {}, el("h2", {}, "Extraction"),
+      table(["Tentative", "Statut", "Format", "Entrées", "Fichiers", "Octets", "Non reconnus", "Problèmes", "Fichiers extraits"], [[
+        String(x.attempt_number), statusCell(x.status), x.detected_format || "", String(x.entries),
+        String(x.files_stored), String(x.bytes_stored), String(x.unrecognized_files), String(x.problems),
+        x.content_available ? "disponibles" : (x.cleaned_at ? `supprimés le ${fmtDate(x.cleaned_at)} (rétention)` : "aucun"),
+      ]]),
+      el("p", { class: "muted" }, "Les fichiers non reconnus sont signalés et ne sont traités par aucun moteur.")),
+    el("section", {}, el("h2", {}, "Entrées"), filterForm, pager,
+      table(["Chemin", "Statut", "Familles", "Taille", "SHA-256", "Modifié", "Remarques", ""], inv.items.map((i) => [
+        el("span", { class: "mono" }, i.path || i.original_name), statusCell(i.status),
+        i.families.join(", ") || (i.unrecognized ? el("span", { class: "warn" }, "non reconnu") : ""),
+        i.size_bytes === null ? "" : String(i.size_bytes), el("span", { class: "mono" }, i.sha256 || ""),
+        i.mtime ? fmtDate(i.mtime) : (i.mtime_raw || ""),
+        [i.reason, i.note, i.link_target ? `lien vers ${i.link_target}` : ""].filter(Boolean).join(" | "),
+        i.content_available
+          ? el("button", { type: "button", onclick: () => saveDownload(`/inventory/${i.id}/content`, (i.path || "file").split("/").pop()) }, "Télécharger")
+          : "",
+      ]))));
 }
 
 async function viewEngines() {

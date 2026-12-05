@@ -165,7 +165,7 @@ def test_job_cannot_use_evidence_of_another_case(platform: Platform) -> None:
     evidence = platform.upload(case_a, b"data")
     r = platform.client.post(
         f"/api/v1/cases/{case_b}/jobs",
-        json={"evidence_ids": [evidence["id"]], "profile": "integrity"},
+        json={"evidence_ids": [evidence["id"]], "profile": "inventory"},
         headers=platform.headers(),
     )
     assert r.status_code == 422
@@ -176,7 +176,7 @@ def test_unknown_profile_and_extra_fields_rejected(platform: Platform) -> None:
     evidence = platform.upload(case_id, b"data")
     for body in (
         {"evidence_ids": [evidence["id"]], "profile": "nope"},
-        {"evidence_ids": [evidence["id"]], "profile": "integrity", "command": "rm -rf /"},
+        {"evidence_ids": [evidence["id"]], "profile": "inventory", "command": "rm -rf /"},
     ):
         r = platform.client.post(
             f"/api/v1/cases/{case_id}/jobs", json=body, headers=platform.headers()

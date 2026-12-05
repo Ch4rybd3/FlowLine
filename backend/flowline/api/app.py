@@ -26,6 +26,7 @@ from flowline.core.errors import (
     NotFoundError,
     StorageError,
 )
+from flowline.transport.base import TransportError
 
 log = logging.getLogger("flowline.api")
 
@@ -94,6 +95,9 @@ def create_app(ctx: ApiContext | None = None) -> FastAPI:
             return _error(409, "conflict", str(exc))
         if isinstance(exc, InvalidInputError):
             return _error(422, exc.category.value, str(exc))
+        if isinstance(exc, TransportError):
+            log.error("queue error: %s", exc)
+            return _error(503, "queue_unavailable", "queue unavailable, retry later")
         if isinstance(exc, StorageError):
             log.error("storage error: %s", exc)
             return _error(500, ErrorCategory.STORAGE_ERROR.value, "storage error")

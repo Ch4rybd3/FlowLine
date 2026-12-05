@@ -1,8 +1,9 @@
-# FlowLine - Phase 1 deployment: control plane (API, orchestrator), storage
-# (PostgreSQL, Valkey, file store) and the `worker-core` worker, which only runs
-# the evidence integrity check (sha256sum). NO forensic engine is deployed yet:
-# engines are integrated from Phase 3 on, each in its own hardened worker on the
-# internal `processing` network (ADR-0007, ADR-0014).
+# FlowLine - Phase 2 deployment: control plane (API, orchestrator), storage
+# (PostgreSQL, Valkey, file store), the `worker-core` worker (evidence integrity
+# check, sha256sum) and the `worker-ingest` worker (identification and safe
+# archive extraction). NO forensic engine is deployed yet: engines are integrated
+# from Phase 3 on, each in its own hardened worker on the internal `processing`
+# network (ADR-0007, ADR-0014).
 #
 # Networks:
 #   edge       - only network with a published port (API, bound to loopback by default)
@@ -11,7 +12,7 @@
 #
 # Data (FLOWLINE_DATA_DIR, default ./data):
 #   postgres/              database files (database service only)
-#   pipeline/store/        write-once store: evidence/, inventory/, results/
+#   pipeline/store/        write-once store: evidence/, results/, extracted/
 #   pipeline/incoming/     uploads in progress (API)
 #   pipeline/staging/<w>/  per-worker scratch space, imported by the orchestrator
 # Workers only see evidence read-only and their own staging directory (ADR-0015).
@@ -198,6 +199,37 @@ services:
     depends_on:
       orchestrator: {condition: service_started}
 
+  # Ingestion worker: identification and safe extraction of archives (ADR-0017).
+  # Same isolation as worker-core. Archive passwords are taken once from the
+  # queue and written to a private tmpfs (never to disk), then deleted.
+  worker-ingest:
+    <<: *hardening
+    build:
+      context: .
+      dockerfile: containers/worker-ingest/Dockerfile
+    image: flowline-worker-ingest:${FLOWLINE_VERSION:-0.0.1}
+    environment:
+      FLOWLINE_WORKER_ID: worker_ingest
+      FLOWLINE_SECRET_DIR: /run/flowline-secrets
+      FLOWLINE_QUEUE_HOST: queue
+      FLOWLINE_QUEUE_USER: worker_ingest
+      FLOWLINE_QUEUE_PASSWORD_FILE: /run/secrets/valkey_worker_ingest_password
+    secrets: [valkey_worker_ingest_password]
+    volumes:
+      - ./config:/etc/flowline:ro
+      - ${FLOWLINE_DATA_DIR:-./data}/pipeline/store/evidence:/data/store/evidence:ro
+      - ${FLOWLINE_DATA_DIR:-./data}/pipeline/staging/worker_ingest:/data/staging/worker_ingest
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+      - /run/flowline-secrets:size=1m,mode=0700,uid=${FLOWLINE_UID},gid=${FLOWLINE_GID},noexec,nosuid,nodev
+    networks: [processing]
+    pids_limit: 256
+    mem_limit: 4g
+    healthcheck:
+      disable: true
+    depends_on:
+      orchestrator: {condition: service_started}
+
 networks:
   edge: {}
   control:
@@ -216,3 +248,5 @@ secrets:
     file: ./secrets/valkey_orchestrator_password
   valkey_worker_core_password:
     file: ./secrets/valkey_worker_core_password
+  valkey_worker_ingest_password:
+    file: ./secrets/valkey_worker_ingest_password

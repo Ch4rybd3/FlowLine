@@ -4,17 +4,20 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+from flowline.core.config import FlowLineConfig
 from flowline.engines.contract import EngineAdapter
+from flowline.engines.ingest import IngestAdapter
 from flowline.engines.integrity import IntegrityCheckAdapter
 
-WORKER_ADAPTERS: dict[str, list[Callable[[], EngineAdapter]]] = {
-    "worker_core": [IntegrityCheckAdapter],
+WORKER_ADAPTERS: dict[str, list[Callable[[FlowLineConfig], EngineAdapter]]] = {
+    "worker_core": [lambda config: IntegrityCheckAdapter()],
+    "worker_ingest": [lambda config: IngestAdapter(config.security.archive)],
 }
 
 
-def adapters_for(worker: str) -> dict[str, EngineAdapter]:
+def adapters_for(worker: str, config: FlowLineConfig) -> dict[str, EngineAdapter]:
     factories = WORKER_ADAPTERS.get(worker)
     if factories is None:
         raise KeyError(f"unknown worker {worker!r}")
-    adapters = [factory() for factory in factories]
+    adapters = [factory(config) for factory in factories]
     return {adapter.engine_id: adapter for adapter in adapters}

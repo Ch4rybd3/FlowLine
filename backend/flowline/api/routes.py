@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import re
+import secrets
 import unicodedata
 from collections.abc import Iterator
 from datetime import timedelta
 from pathlib import PurePosixPath
+from typing import Annotated, Any
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -23,11 +26,15 @@ from flowline.api.schemas import (
     CaseCreate,
     EngineInfo,
     EnginesResponse,
+    ExtractionInfo,
+    InventoryItem,
+    InventoryPage,
     JobCreate,
     JobDetail,
     Page,
     ProfileInfo,
     ReadyResponse,
+    RetryRequest,
     RetryResponse,
     TokenCreate,
     TokenCreated,
@@ -41,8 +48,9 @@ from flowline.core.models import Artifact, Case, Evidence, EvidenceKind, Job
 from flowline.database import migrate
 from flowline.database.repository import Repository, aware, now
 from flowline.database.session import transaction
-from flowline.database.tables import ApiTokenRow
-from flowline.storage.base import Layout
+from flowline.database.tables import ApiTokenRow, ExtractionRow, InventoryItemRow
+from flowline.storage.base import REMOVABLE_PREFIX, Layout
+from flowline.transport.base import TransportError
 
 router = APIRouter(prefix="/api/v1")
 
@@ -150,6 +158,14 @@ def get_case(case_id: UUID, _: Principal = READ, ctx: ApiContext = CTX) -> Case:
 
 # --------------------------------------------------------------------------- evidence
 
+DeclaredKind = Annotated[
+    EvidenceKind | None,
+    Query(
+        description="Kind stated by the analyst (optional). The detected kind is set by the "
+        "ingest pre-task from the content; a difference is reported, never trusted blindly.",
+    ),
+]
+
 
 def display_name(filename: str) -> str:
     """Name kept for display only: last path component, no control characters."""
@@ -183,6 +199,7 @@ async def upload_evidence(
     case_id: UUID,
     request: Request,
     filename: str = Query(min_length=1, max_length=1024),
+    kind: DeclaredKind = None,
     principal: Principal = WRITE,
     ctx: ApiContext = CTX,
 ) -> Evidence:
@@ -218,7 +235,8 @@ async def upload_evidence(
             id=evidence_id,
             case_id=case_id,
             original_filename=name,
-            kind=EvidenceKind.UNKNOWN,  # format detection: Phase 2
+            kind=EvidenceKind.UNKNOWN,  # detected from content by the ingest pre-task
+            declared_kind=kind if kind != EvidenceKind.UNKNOWN else None,
             declared_extension=declared_extension(name),
             size_bytes=size,
             sha256=digest.hexdigest(),
@@ -268,6 +286,36 @@ def get_evidence(evidence_id: UUID, _: Principal = READ, ctx: ApiContext = CTX) 
 # --------------------------------------------------------------------------- jobs
 
 
+def _store_secrets(ctx: ApiContext, passwords: dict[UUID, Any]) -> dict[UUID, str]:
+    """Put archive passwords in the queue under fresh single-use references.
+
+    Only references reach the database; the values are never logged or stored."""
+    if not passwords:
+        return {}
+    if ctx.transport is None:
+        raise TransportError("queue not configured")
+    ttl = ctx.config.security.secrets.archive_secret_ttl_seconds
+    refs: dict[UUID, str] = {}
+    try:
+        for evidence_id, password in passwords.items():
+            ref = "sec_" + secrets.token_urlsafe(32)
+            ctx.transport.put_secret(ref, password.get_secret_value().encode(), ttl)
+            refs[evidence_id] = ref
+    except TransportError:
+        _drop_secrets(ctx, list(refs.values()))
+        raise
+    return refs
+
+
+def _drop_secrets(ctx: ApiContext, refs: list[str]) -> None:
+    """Best effort: a secret not deleted expires with its TTL."""
+    if ctx.transport is None:
+        return
+    for ref in refs:
+        with contextlib.suppress(TransportError):
+            ctx.transport.drop_secret(ref)
+
+
 @router.post("/cases/{case_id}/jobs", tags=["jobs"], status_code=201, response_model=Job)
 def create_job(
     case_id: UUID, body: JobCreate, principal: Principal = WRITE, ctx: ApiContext = CTX
@@ -275,14 +323,34 @@ def create_job(
     profile = ctx.config.profiles.get(body.profile)
     if profile is None:
         raise InvalidInputError(f"unknown profile {body.profile!r}")
+    unknown = set(body.archive_passwords) - set(body.evidence_ids)
+    if unknown:
+        raise InvalidInputError("archive password given for an evidence item not in the job")
+    refs = _store_secrets(ctx, body.archive_passwords)
+    try:
+        return _create_job(ctx, case_id, body, profile.id, profile.version, principal, refs)
+    except Exception:
+        _drop_secrets(ctx, list(refs.values()))
+        raise
+
+
+def _create_job(
+    ctx: ApiContext,
+    case_id: UUID,
+    body: JobCreate,
+    profile_id: str,
+    profile_version: str,
+    principal: Principal,
+    refs: dict[UUID, str],
+) -> Job:
     with transaction(ctx.sessions) as s:
         repo = Repository(s)
         job = repo.create_job(
             Job(
                 case_id=case_id,
                 evidence_ids=body.evidence_ids,
-                profile=profile.id,
-                profile_version=profile.version,
+                profile=profile_id,
+                profile_version=profile_version,
                 priority=body.priority
                 if body.priority is not None
                 else ctx.config.pipeline.default_priority,
@@ -294,8 +362,16 @@ def create_job(
             "job.create",
             "job",
             job.id,
-            {"case_id": str(case_id), "profile": profile.id, "profile_version": profile.version},
+            {
+                "case_id": str(case_id),
+                "profile": profile_id,
+                "profile_version": profile_version,
+                # Which items came with a password; never the password itself.
+                "archive_passwords_for": sorted(str(e) for e in refs),
+            },
         )
+        if refs:
+            repo.set_secret_refs(job.id, refs)
         return job
 
 
@@ -321,23 +397,230 @@ def cancel_job(job_id: UUID, principal: Principal = WRITE, ctx: ApiContext = CTX
     with transaction(ctx.sessions) as s:
         repo = Repository(s)
         job = repo.request_cancel_job(job_id)
+        unused = repo.take_secret_refs(job_id)
         repo.audit(principal.actor, "job.cancel", "job", job_id)
-        return job
+    _drop_secrets(ctx, unused)
+    return job
 
 
 @router.post("/jobs/{job_id}/retry", tags=["jobs"], response_model=RetryResponse)
-def retry_job(job_id: UUID, principal: Principal = WRITE, ctx: ApiContext = CTX) -> RetryResponse:
+def retry_job(
+    job_id: UUID,
+    body: RetryRequest | None = None,
+    principal: Principal = WRITE,
+    ctx: ApiContext = CTX,
+) -> RetryResponse:
+    """Retry failed tasks. An archive password (new or corrected) can be given per
+    evidence item: it is used by the retried extraction of that item."""
+    passwords = body.archive_passwords if body else {}
+    refs = _store_secrets(ctx, passwords)
+    engines = ctx.config.engines.engines
+    try:
+        with transaction(ctx.sessions) as s:
+            repo = Repository(s)
+            job, retried, refused = repo.retry_job(
+                job_id,
+                pre_tasks=frozenset(ctx.config.pipeline.pre_tasks),
+                secret_engines=frozenset(e.id for e in engines if e.accepts_secrets),
+                secret_refs=refs,
+            )
+            repo.audit(
+                principal.actor,
+                "job.retry",
+                "job",
+                job_id,
+                {
+                    "tasks": [str(t) for t in retried],
+                    "refused": refused,
+                    "archive_passwords_for": sorted(str(e) for e in refs),
+                },
+            )
+            return RetryResponse(job=job, retried_task_ids=retried, refused=refused)
+    except Exception:
+        _drop_secrets(ctx, list(refs.values()))
+        raise
+
+
+# --------------------------------------------------------------------------- inventory
+
+
+def _extraction_info(row: ExtractionRow) -> ExtractionInfo:
+    return ExtractionInfo(
+        id=row.id,
+        evidence_id=row.evidence_id,
+        job_id=row.job_id,
+        task_id=row.task_id,
+        attempt_number=row.attempt_number,
+        status=row.status,
+        detected_format=row.detected_format,
+        encrypted=row.encrypted,
+        entries=row.entries,
+        files_stored=row.files_stored,
+        bytes_stored=row.bytes_stored,
+        unrecognized_files=row.unrecognized_files,
+        family_counts=dict(row.family_counts or {}),
+        problems=row.problems,
+        tools=dict(row.tools or {}),
+        created_at=aware(row.created_at) or row.created_at,
+        cleaned_at=aware(row.cleaned_at),
+        content_available=row.storage_prefix is not None and row.cleaned_at is None,
+    )
+
+
+def _item_available(row: InventoryItemRow, extraction: ExtractionRow) -> bool:
+    if row.storage_key is None:
+        return False
+    # The evidence item itself (non-archive) stays available; extracted files
+    # disappear with the retention policy.
+    return extraction.cleaned_at is None or not row.storage_key.startswith(REMOVABLE_PREFIX)
+
+
+def _inventory_item(row: InventoryItemRow, extraction: ExtractionRow) -> InventoryItem:
+    return InventoryItem(
+        id=row.id,
+        path=row.path,
+        original_name=row.original_name,
+        entry_type=row.entry_type,
+        status=row.status,
+        reason=row.reason,
+        size_bytes=row.size_bytes,
+        declared_size=row.declared_size,
+        sha256=row.sha256,
+        link_target=row.link_target,
+        mtime=aware(row.mtime),
+        mtime_raw=row.mtime_raw,
+        mtime_source=row.mtime_source,
+        mime=row.mime,
+        description=row.description,
+        depth=row.depth,
+        nested_in=row.nested_in,
+        renamed=row.renamed,
+        sanitized=row.sanitized,
+        families=list(row.families or []),
+        unrecognized=row.unrecognized,
+        note=row.note,
+        content_available=_item_available(row, extraction),
+    )
+
+
+@router.get(
+    "/evidence/{evidence_id}/extractions",
+    tags=["inventory"],
+    response_model=list[ExtractionInfo],
+    summary="Extractions (ingest runs) of an evidence item, latest first",
+)
+def list_extractions(
+    evidence_id: UUID, _: Principal = READ, ctx: ApiContext = CTX
+) -> list[ExtractionInfo]:
+    with transaction(ctx.sessions) as s:
+        return [_extraction_info(r) for r in Repository(s).list_extractions(evidence_id)]
+
+
+@router.get(
+    "/evidence/{evidence_id}/inventory",
+    tags=["inventory"],
+    response_model=InventoryPage,
+    summary="Inventory of an evidence item (latest extraction by default)",
+)
+def get_inventory(
+    evidence_id: UUID,
+    extraction_id: UUID | None = None,
+    family: str | None = Query(None, pattern=r"^[a-z][a-z0-9_]{0,63}$"),
+    status: str | None = Query(None, pattern=r"^[a-z_]{1,32}$"),
+    unrecognized: bool | None = Query(
+        None, description="true: only files matching no artifact family (reported, not processed)."
+    ),
+    limit: int = 100,
+    offset: int = 0,
+    _: Principal = READ,
+    ctx: ApiContext = CTX,
+) -> InventoryPage:
+    limit, offset = _page(ctx, limit, offset)
+    with transaction(ctx.sessions) as s:
+        extraction, rows, total = Repository(s).list_inventory(
+            evidence_id,
+            extraction_id=extraction_id,
+            family=family,
+            status=status,
+            unrecognized=unrecognized,
+            limit=limit,
+            offset=offset,
+        )
+        return InventoryPage(
+            extraction=_extraction_info(extraction) if extraction else None,
+            items=[_inventory_item(r, extraction) for r in rows] if extraction else [],
+            total=total,
+            limit=limit,
+            offset=offset,
+        )
+
+
+@router.post(
+    "/extractions/{extraction_id}/purge",
+    tags=["inventory"],
+    response_model=ExtractionInfo,
+    summary="Remove the extracted files of a finished job (inventory and hashes are kept)",
+)
+def purge_extraction(
+    extraction_id: UUID, principal: Principal = ADMIN, ctx: ApiContext = CTX
+) -> ExtractionInfo:
+    """Frees the storage used by extracted files, for example those kept after a job
+    that did not succeed (``storage.retention.work_cleanup``). The evidence, the
+    inventory, the hashes and the native outputs are never removed."""
     with transaction(ctx.sessions) as s:
         repo = Repository(s)
-        job, retried, refused = repo.retry_job(job_id)
+        row = repo.get_extraction_for_purge(extraction_id)
+        removed = 0
+        if row.storage_prefix is not None and row.cleaned_at is None:
+            removed = ctx.storage.remove_tree(row.storage_prefix)
+            row.cleaned_at = now()
         repo.audit(
             principal.actor,
-            "job.retry",
-            "job",
-            job_id,
-            {"tasks": [str(t) for t in retried], "refused": refused},
+            "extraction.purge",
+            "extraction",
+            extraction_id,
+            {"evidence_id": str(row.evidence_id), "files_removed": removed},
         )
-        return RetryResponse(job=job, retried_task_ids=retried, refused=refused)
+        return _extraction_info(row)
+
+
+@router.get(
+    "/inventory/{item_id}/content",
+    tags=["inventory"],
+    summary="Download an extracted file (always as an attachment, never rendered)",
+    response_class=StreamingResponse,
+)
+def download_inventory_item(
+    item_id: int, principal: Principal = READ, ctx: ApiContext = CTX
+) -> StreamingResponse:
+    with transaction(ctx.sessions) as s:
+        repo = Repository(s)
+        row, extraction = repo.get_inventory_item(item_id)
+        if not _item_available(row, extraction) or row.storage_key is None:
+            raise NotFoundError("content not available (not extracted or removed by retention)")
+        key, sha256, size = row.storage_key, row.sha256 or "", row.size_bytes or 0
+        repo.audit(principal.actor, "inventory.download", "inventory_item", str(item_id))
+    return _attachment(ctx, key, sha256, size)
+
+
+def _attachment(ctx: ApiContext, key: str, sha256: str, size: int) -> StreamingResponse:
+    handle = ctx.storage.open_read(key)
+
+    def chunks() -> Iterator[bytes]:
+        with handle:
+            while chunk := handle.read(_CHUNK):
+                yield chunk
+
+    filename = re.sub(r"[^A-Za-z0-9._-]", "_", key.rsplit("/", 1)[-1])[:128]
+    return StreamingResponse(
+        chunks(),
+        media_type="application/octet-stream",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Content-Length": str(size),
+            "X-FlowLine-SHA256": sha256,
+        },
+    )
 
 
 # --------------------------------------------------------------------------- artifacts
@@ -368,23 +651,7 @@ def download_artifact(
         repo = Repository(s)
         artifact = repo.get_artifact(artifact_id)
         repo.audit(principal.actor, "artifact.download", "artifact", artifact_id)
-    handle = ctx.storage.open_read(artifact.storage_key)
-
-    def chunks() -> Iterator[bytes]:
-        with handle:
-            while chunk := handle.read(_CHUNK):
-                yield chunk
-
-    filename = re.sub(r"[^A-Za-z0-9._-]", "_", artifact.storage_key.rsplit("/", 1)[-1])[:128]
-    return StreamingResponse(
-        chunks(),
-        media_type="application/octet-stream",
-        headers={
-            "Content-Disposition": f'attachment; filename="{filename}"',
-            "Content-Length": str(artifact.size_bytes),
-            "X-FlowLine-SHA256": artifact.sha256,
-        },
-    )
+    return _attachment(ctx, artifact.storage_key, artifact.sha256, artifact.size_bytes)
 
 
 # --------------------------------------------------------------------------- engines

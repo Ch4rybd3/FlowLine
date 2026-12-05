@@ -17,7 +17,7 @@ security impact. Unknown keys are rejected. Secrets are never configured in thes
 | `retry.automatic` | bool | `false` |  | Retry failed, timed out or interrupted tasks automatically. Off by default: operators retry explicitly. |  |
 | `retry.backoff_seconds` | int | `60` | >= 0, <= 86400 | Delay before an automatic retry is dispatched. |  |
 | `default_priority` | int | `50` | >= 0, <= 100 | Default job priority. |  |
-| `pre_tasks` | list | `["integrity_check"]` |  | Engines run on every evidence item before the profile engines. Profile tasks of an evidence item depend on them. |  |
+| `pre_tasks` | list | `["integrity_check", "ingest"]` |  | Engines run on every evidence item, one after the other in this order, before the profile engines. Analysis of an evidence item is planned once they are finished, from the inventory they produced. |  |
 | `poll_interval_seconds` | float | `1.0` | >= 0.1, <= 60 | Orchestrator scheduling loop interval. |  |
 | `worker_heartbeat_seconds` | int | `10` | >= 1, <= 300 | Interval between two worker heartbeats. |  |
 | `worker_lost_after_seconds` | int | `60` | >= 5, <= 3600 | A running attempt whose worker has not reported it for this long is marked interrupted. |  |
@@ -79,6 +79,8 @@ Each entry of `engines`:
 | `accepted_families` | list | `[]` |  | Artifact families the engine may receive. |  |
 | `max_concurrency` | int \| None | `null` | >= 1, <= 64 | Per-engine concurrent tasks. |  |
 | `timeout_seconds` | int \| None | `null` | >= 10, <= 604800 | Engine timeout; overrides the default. |  |
+| `produces` | list | `["native"]` |  | Output roles the engine may produce. 'extraction' (files extracted from evidence, stored under extracted/) is accepted only from engines declaring it. | Output trees of an undeclared role are refused by the orchestrator. |
+| `accepts_secrets` | bool | `false` |  | Whether the engine receives the archive password given for an evidence item (single-use, through a private temporary file). | Only the engine that opens archives needs it; no other engine ever receives it. |
 | `network_access` | false | `false` |  | Engines never get outbound network access in this version. | Fixed to false; a future change requires an ADR. |
 
 ## `config/artifact_mapping.yaml`

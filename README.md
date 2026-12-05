@@ -5,33 +5,46 @@ collectes, d'images disque et d'images mémoire, inventaire, sélection des mote
 asynchrone isolée et conservation des sorties natives avec leur provenance. Utilisable seul,
 via CLI et API REST. Une intégration à un outil de gestion de cas passera uniquement par l'API.
 
-> **État : Phase 1 (core pipeline).** API authentifiée, persistance, orchestrateur, worker,
-> CLI et UI légère : investigations, dépôt de preuves, vérification d'intégrité, jobs
-> asynchrones, annulation, relance. **Aucun moteur d'analyse forensic n'est encore
-> intégré** (Phases 3 à 6), et l'extraction des archives arrive en Phase 2. Voir
-> `docs/index.md` pour l'état détaillé.
+> **État : Phase 2 (ingestion et inventaire).** API authentifiée, persistance, orchestrateur,
+> workers, CLI et UI légère : investigations, dépôt de preuves, vérification d'intégrité,
+> détection de format, extraction sûre des archives (dont chiffrées), inventaire et
+> familles d'artefacts, jobs asynchrones, annulation, relance. **Aucun moteur d'analyse
+> forensic n'est encore intégré** (Phases 3 à 6). Voir `docs/index.md` pour l'état détaillé.
 
 ## Démarrage rapide
+
+Prérequis : Linux, Docker Engine avec Compose ≥ 2.24, un utilisateur non-root membre du
+groupe `docker`, `python3` pour les scripts de vérification.
 
 ```bash
 git clone <repository-url>
 cd FlowLine
-cp .env.example .env
-./install.sh
-docker compose up -d --wait
-curl http://127.0.0.1:8000/api/v1/ready
-./scripts/verify_deployment.sh
-# premier token administrateur (affiché une seule fois)
-docker compose exec -T api flowline admin token create --name admin --scope admin
+./install.sh --start                 # prépare, construit, démarre, crée secrets/admin_token
+./scripts/verify_deployment.sh       # propriétés de sécurité de la stack
 ```
 
-Interface web : <http://127.0.0.1:8000/ui/>. Documentation : `docs/user-guide/`.
+Interface web : <http://127.0.0.1:8000/ui/> (collez le token de `secrets/admin_token`).
+CLI sur l'hôte (avec [uv](https://docs.astral.sh/uv/)) :
+
+```bash
+uv tool install --from . flowline
+export FLOWLINE_API_TOKEN_FILE="$PWD/secrets/admin_token"
+flowline case create CASE-001 --title "Premier cas"
+flowline evidence upload <case_id> ./collecte.tar.gz
+flowline job create <case_id> --evidence <evidence_id> --profile inventory
+flowline job watch <job_id> && flowline evidence inventory <evidence_id>
+```
+
+Documentation : `docs/user-guide/` (installation, utilisation, archives et inventaire).
 
 ## Développement
 
 ```bash
 uv sync --all-groups --all-extras
-./scripts/ci.sh            # lint, types, tests, configuration, documentation
+./scripts/ci.sh            # lint, types, tests, configuration, documentation, intégration
+# test facultatif sur une vraie collecte, gardée HORS du dépôt :
+FLOWLINE_TEST_ARCHIVES_DIR=/chemin/collecte.tar uv run pytest tests/functional/test_real_archives.py -s \
+  --basetemp=/un/disque/avec/de/la/place
 uv run mkdocs serve -a 127.0.0.1:8001   # documentation locale
 ```
 

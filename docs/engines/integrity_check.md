@@ -27,6 +27,6 @@
 ## Place dans un job
 
 Pour chaque preuve d'un job, l'orchestrateur planifie d'abord les pré-tâches
-(`pipeline.pre_tasks`, par défaut `[integrity_check]`). Les tâches des moteurs du profil en
-**dépendent** : si l'intégrité n'est pas vérifiée, elles ne s'exécutent pas
-(`dependency_failed`). Le profil `integrity` ne contient que cette vérification.
+(`pipeline.pre_tasks`, par défaut `[integrity_check, ingest]`). L'extraction et les tâches
+des moteurs du profil en **dépendent** : si l'intégrité n'est pas vérifiée, elles ne
+s'exécutent pas (`dependency_failed`). Le profil `inventory` se limite aux pré-tâches.
