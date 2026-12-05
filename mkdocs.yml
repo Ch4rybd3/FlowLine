@@ -1,0 +1,70 @@
+site_name: FlowLine
+site_description: Pipeline DFIR autonome, modulaire et sécurisé
+docs_dir: docs
+strict: true
+
+theme:
+  name: material
+  language: fr
+  features:
+    - navigation.sections
+    - navigation.indexes
+    - content.code.copy
+
+markdown_extensions:
+  - admonition
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+
+validation:
+  nav:
+    omitted_files: warn
+    not_found: warn
+  links:
+    not_found: warn
+    anchors: warn
+
+nav:
+  - Accueil: index.md
+  - Architecture & développement:
+      - Vue d'ensemble: architecture/overview.md
+      - Modèle de données et états: architecture/data-model.md
+      - Contrat des moteurs: architecture/engine-contract.md
+      - Sécurité et modèle de menace: security/threat-model.md
+      - Déploiement: deployment/index.md
+      - Guide développeur: developer-guide/index.md
+      - Stratégie de tests: developer-guide/testing.md
+      - Versions et reproductibilité: developer-guide/versions.md
+      - API (conventions): api/index.md
+      - Décisions (ADR):
+          - decisions/index.md
+          - decisions/0001-record-architecture-decisions.md
+          - decisions/0002-stack-and-repository-layout.md
+          - decisions/0003-job-queue.md
+          - decisions/0004-queue-message-format.md
+          - decisions/0005-engine-adapter-contract.md
+          - decisions/0006-storage.md
+          - decisions/0007-worker-isolation.md
+          - decisions/0008-persistence-and-migrations.md
+          - decisions/0009-secrets-handling.md
+          - decisions/0010-frontend.md
+          - decisions/0011-ingestion-limits.md
+          - decisions/0012-retention-and-cleanup.md
+          - decisions/0013-engine-versions-offline-symbols.md
+          - decisions/0014-no-custom-parsers.md
+  - Documentation utilisateur:
+      - user-guide/index.md
+      - Installation: user-guide/installation.md
+      - Configuration: user-guide/configuration.md
+      - Référence de configuration: user-guide/configuration-reference.md
+      - CLI: user-guide/cli.md
+  - Référence des outils:
+      - engines/index.md
+      - Modèle de fiche: engines/template.md

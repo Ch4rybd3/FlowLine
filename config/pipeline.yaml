@@ -1,0 +1,12 @@
+# FlowLine pipeline configuration (non-sensitive, versioned).
+# Reference: docs/user-guide/configuration-reference.md
+schema_version: 1
+concurrency:
+  global_max_running_tasks: 4
+  default_engine_max_running_tasks: 1
+retry:
+  default_max_attempts: 1
+  backoff_seconds: 60
+default_priority: 50
+log_format: json
+log_level: INFO

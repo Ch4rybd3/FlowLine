@@ -1,0 +1,64 @@
+# Engine declarations.
+# integration_status is an honest statement of what exists:
+#   planned      - declared for planning only: no adapter, cannot be enabled
+#   experimental - adapter exists, not yet validated on reference data
+#   integrated   - adapter and real tests exist
+# As of Phase 0, NO engine is integrated.
+schema_version: 1
+engines:
+  - id: plaso
+    name: Plaso / log2timeline
+    integration_status: planned
+    worker: worker_plaso
+    accepted_families: [windows_evtx, windows_prefetch, windows_registry_hive, windows_mft,
+                        browser_chromium_history, browser_firefox_history, linux_logs, disk_image]
+  - id: mftecmd
+    name: MFTECmd
+    integration_status: planned
+    worker: worker_specialized
+    accepted_families: [windows_mft]
+  - id: pecmd
+    name: PECmd
+    integration_status: planned
+    worker: worker_specialized
+    accepted_families: [windows_prefetch]
+  - id: evtxecmd
+    name: EvtxECmd
+    integration_status: planned
+    worker: worker_specialized
+    accepted_families: [windows_evtx]
+  - id: amcacheparser
+    name: AmcacheParser
+    integration_status: planned
+    worker: worker_specialized
+    accepted_families: [windows_amcache]
+  - id: recmd
+    name: RECmd
+    integration_status: planned
+    worker: worker_specialized
+    accepted_families: [windows_registry_hive]
+  - id: hayabusa
+    name: Hayabusa
+    integration_status: planned
+    worker: worker_specialized
+    accepted_families: [windows_evtx]
+  - id: chainsaw
+    name: Chainsaw
+    integration_status: planned
+    worker: worker_specialized
+    accepted_families: [windows_evtx]
+  - id: webhistory
+    name: forensic-webhistory
+    integration_status: planned
+    worker: worker_webhistory
+    accepted_families: [browser_chromium_history, browser_firefox_history]
+  - id: volatility2
+    name: Volatility 2.6
+    integration_status: planned
+    worker: worker_volatility2
+    accepted_families: [memory_image]
+  - id: volatility3
+    name: Volatility 3
+    integration_status: planned
+    worker: worker_volatility3
+    accepted_families: [memory_image]

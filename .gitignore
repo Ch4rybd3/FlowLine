@@ -1,0 +1,45 @@
+# --- Private specification: NEVER commit (see AGENTS.md §11) ---
+/requirements/
+
+# --- Runtime data, evidence, results ---
+/data/
+*.E01
+*.Ex01
+*.vmem
+*.mem
+*.lime
+*.dmp
+*.raw
+*.dd
+*.plaso
+
+# --- Secrets and local configuration ---
+.env
+.env.*
+!.env.example
+/secrets/
+*.key
+*.pem
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+*.egg-info/
+build/
+dist/
+
+# --- Documentation build ---
+/site/
+
+# --- Editors / OS ---
+.idea/
+.vscode/
+*.swp
+.DS_Store

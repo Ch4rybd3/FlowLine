@@ -1,0 +1,27 @@
+# Analysis profiles. Declarative only: a profile can never carry shell
+# commands or free-form engine options. Engines that are not enabled are
+# skipped and reported as unavailable in the execution plan.
+schema_version: 1
+profiles:
+  - id: standard
+    version: "1"
+    description: Inventory and generally relevant analyses
+    engines: [plaso, evtxecmd, webhistory]
+  - id: timeline
+    version: "1"
+    description: Timeline generation with Plaso
+    engines: [plaso]
+  - id: windows_full
+    version: "1"
+    description: Extended analysis of available Windows artifacts
+    engines: [plaso, mftecmd, pecmd, evtxecmd, amcacheparser, recmd, hayabusa, chainsaw]
+  - id: memory
+    version: "1"
+    description: Memory analysis with both Volatility generations
+    engines: [volatility3, volatility2]
+    include_families: [memory_image]
+  - id: browser
+    version: "1"
+    description: Browser artifacts and web history
+    engines: [webhistory, plaso]
+    include_families: [browser_chromium_history, browser_firefox_history]

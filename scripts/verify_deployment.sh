@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Verifies, on a RUNNING FlowLine stack, that the security properties declared in
+# the architecture are effectively applied. Run after `docker compose up -d --wait`.
+# Exit code is non-zero if any check fails.
+set -uo pipefail
+cd "$(dirname "$(readlink -f "$0")")/.." || exit 2
+
+failures=0
+pass() { printf '  [PASS] %s\n' "$*"; }
+fail() { printf '  [FAIL] %s\n' "$*"; failures=$((failures + 1)); }
+check() { local desc="$1"; shift; if "$@" >/dev/null 2>&1; then pass "$desc"; else fail "$desc"; fi; }
+check_not() { local desc="$1"; shift; if "$@" >/dev/null 2>&1; then fail "$desc"; else pass "$desc"; fi; }
+# expect DESC PATTERN CMD...: passes when the command output matches PATTERN.
+expect() {
+  local desc="$1" pattern="$2" out; shift 2
+  out="$("$@" 2>&1)"
+  if grep -qE "$pattern" <<<"$out"; then pass "$desc"; else fail "$desc (got: ${out:0:80})"; fi
+}
+cond() { local desc="$1"; shift; if "$@"; then pass "$desc"; else fail "$desc"; fi; }
+
+services=(database queue api)
+
+for svc in "${services[@]}"; do
+  cid="$(docker compose ps -q "$svc")"
+  if [[ -z "$cid" ]]; then fail "$svc: container running"; continue; fi
+  echo "service $svc"
+  uid="$(docker compose exec -T "$svc" id -u 2>/dev/null | tr -d '\r')"
+  cond "runs as non-root (uid '${uid}')" test -n "$uid" -a "$uid" != "0"
+  expect "read-only root filesystem" '^true$' docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$cid"
+  expect "not privileged" '^false$' docker inspect -f '{{.HostConfig.Privileged}}' "$cid"
+  capeff="$(docker compose exec -T "$svc" sh -c "grep CapEff /proc/self/status | awk '{print \$2}'" 2>/dev/null | tr -d '\r')"
+  cond "no effective capabilities ($capeff)" test "$capeff" = "0000000000000000"
+  expect "no-new-privileges" 'no-new-privileges:true' docker inspect -f '{{json .HostConfig.SecurityOpt}}' "$cid"
+  mounts="$(docker inspect -f '{{range .Mounts}}{{.Source}} {{end}}' "$cid")"
+  cond "Docker socket not mounted" test "${mounts/docker.sock/}" = "$mounts"
+  expect "pids limit set" '^[1-9][0-9]*$' docker inspect -f '{{.HostConfig.PidsLimit}}' "$cid"
+  expect "memory limit set" '^[1-9][0-9]*$' docker inspect -f '{{.HostConfig.Memory}}' "$cid"
+done
+
+echo "network"
+project="$(docker compose config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["name"])')"
+expect "control network is internal (no egress)" '^true$' docker network inspect -f '{{.Internal}}' "${project}_control"
+check_not "database has no outbound network access" \
+  docker compose exec -T database sh -c 'timeout 5 bash -c "</dev/tcp/1.1.1.1/443"'
+published="$(docker compose port api 8000 2>/dev/null)"
+case "$published" in
+  127.0.0.1:*|"[::1]":*) pass "API published on loopback only ($published)" ;;
+  *) fail "API published on loopback only ($published)" ;;
+esac
+
+echo "queue access control"
+expect "unauthenticated client cannot write" 'NOPERM' \
+  docker compose exec -T queue valkey-cli SET flowline:q:probe 1
+expect "unauthenticated client cannot read keys" 'NOPERM' \
+  docker compose exec -T queue valkey-cli GET flowline:q:probe
+if [[ -r secrets/valkey_orchestrator_password ]]; then
+  check "orchestrator user can write in its namespace" sh -c \
+    'docker compose exec -T -e REDISCLI_AUTH="$(cat secrets/valkey_orchestrator_password)" queue valkey-cli --user orchestrator SET flowline:q:probe 1 | grep -q OK'
+  expect "orchestrator user cannot write outside its namespace" 'NOPERM' sh -c \
+    'docker compose exec -T -e REDISCLI_AUTH="$(cat secrets/valkey_orchestrator_password)" queue valkey-cli --user orchestrator SET other:probe 1'
+  expect "orchestrator user cannot read the secrets namespace" 'NOPERM' sh -c \
+    'docker compose exec -T -e REDISCLI_AUTH="$(cat secrets/valkey_orchestrator_password)" queue valkey-cli --user orchestrator GET flowline:secret:probe'
+  expect "orchestrator user cannot run dangerous commands" 'NOPERM' sh -c \
+    'docker compose exec -T -e REDISCLI_AUTH="$(cat secrets/valkey_orchestrator_password)" queue valkey-cli --user orchestrator FLUSHALL'
+  docker compose exec -T -e REDISCLI_AUTH="$(cat secrets/valkey_orchestrator_password)" queue \
+    valkey-cli --user orchestrator DEL flowline:q:probe >/dev/null 2>&1
+fi
+
+echo "api"
+check "health endpoint responds" sh -c "curl -fsS http://${published}/api/v1/health | grep -q '\"ok\"'"
+
+echo
+if (( failures > 0 )); then echo "$failures check(s) FAILED"; exit 1; fi
+echo "all checks passed"

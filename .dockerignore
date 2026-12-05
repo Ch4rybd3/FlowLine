@@ -1,0 +1,15 @@
+# Never send private specs, evidence, secrets or local state to the build context.
+requirements/
+data/
+secrets/
+.env
+.env.*
+.venv/
+.git/
+site/
+**/__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+tests/
+docs/

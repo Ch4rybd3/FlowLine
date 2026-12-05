@@ -1,0 +1,24 @@
+# Security limits. Defaults are deliberately conservative.
+# Reference: docs/user-guide/configuration-reference.md
+schema_version: 1
+archive:
+  max_entries: 250000
+  max_total_uncompressed_bytes: 53687091200   # 50 GiB
+  max_entry_uncompressed_bytes: 21474836480   # 20 GiB
+  max_compression_ratio: 250
+  max_nesting_depth: 2
+  max_path_bytes: 1024
+  max_name_bytes: 255
+process:
+  default_timeout_seconds: 14400              # 4 h
+  kill_grace_seconds: 10
+  max_memory_bytes: 8589934592                # 8 GiB
+  max_processes: 256
+  max_output_file_bytes: 107374182400         # 100 GiB
+  max_captured_stream_bytes: 16777216         # 16 MiB
+api:
+  bind_address: 127.0.0.1
+  max_upload_bytes: 21474836480               # 20 GiB
+  cors_allowed_origins: []
+secrets:
+  archive_secret_ttl_seconds: 3600

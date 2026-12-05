@@ -1,0 +1,43 @@
+# Inventory -> artifact family rules. Matching is based on observed content
+# (paths and signatures), never on the archive name alone.
+# Globs are case-insensitive and matched against '/'-separated relative paths.
+schema_version: 1
+families:
+  - id: windows_evtx
+    description: Windows event logs (EVTX)
+    path_globs: ["**/*.evtx"]
+    magic_hex: "456c6646696c6500"          # "ElfFile\0"
+  - id: windows_prefetch
+    description: Windows Prefetch files
+    path_globs: ["**/Windows/Prefetch/*.pf"]
+  - id: windows_mft
+    description: NTFS Master File Table
+    path_globs: ["**/$MFT"]
+    magic_hex: "46494c45"                  # "FILE"
+  - id: windows_amcache
+    description: Amcache.hve
+    path_globs: ["**/Windows/AppCompat/Programs/Amcache.hve"]
+    magic_hex: "72656766"                  # "regf"
+  - id: windows_registry_hive
+    description: Windows registry hives
+    path_globs: ["**/Windows/System32/config/SYSTEM", "**/Windows/System32/config/SOFTWARE",
+                 "**/Windows/System32/config/SAM", "**/Windows/System32/config/SECURITY",
+                 "**/NTUSER.DAT", "**/UsrClass.dat"]
+    magic_hex: "72656766"                  # "regf"
+  - id: browser_chromium_history
+    description: Chromium-based browser history databases
+    path_globs: ["**/User Data/*/History"]
+    magic_hex: "53514c69746520666f726d6174203300"   # "SQLite format 3\0"
+  - id: browser_firefox_history
+    description: Firefox places database
+    path_globs: ["**/places.sqlite"]
+    magic_hex: "53514c69746520666f726d6174203300"
+  - id: linux_logs
+    description: Linux system logs collected by UAC or similar
+    path_globs: ["**/var/log/*"]
+  - id: memory_image
+    description: Memory image submitted as an evidence item
+    evidence_kinds: [memory_image]
+  - id: disk_image
+    description: Disk image submitted as an evidence item
+    evidence_kinds: [disk_image]
