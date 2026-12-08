@@ -43,10 +43,11 @@ flowchart LR
   ORCH -- relecture --> WK
 ```
 
-!!! note "État (Phase 1)"
-    Sont déployés : PostgreSQL, Valkey, l'API, l'orchestrateur et `worker-core`, qui ne fait
-    que la vérification d'intégrité (`sha256sum`, ADR-0014). Les autres workers sont la
-    **cible** et seront ajoutés phase par phase.
+!!! note "État (Phase 3)"
+    Sont déployés : PostgreSQL, Valkey, l'API, l'orchestrateur, `worker-core` (vérification
+    d'intégrité, `sha256sum`), `worker-ingest` (extraction sûre, inventaire) et
+    `worker-plaso` (Plaso, ADR-0019). Les autres workers sont la **cible** et seront ajoutés
+    phase par phase.
 
 ### Control Plane
 
@@ -61,7 +62,9 @@ Un worker par famille de dépendances compatibles. Chaque worker contient le cod
 (contrat d'adaptateur, exécuteur de processus) et les adaptateurs de ses moteurs. Les
 workers n'ont **pas accès à PostgreSQL** : ils ne reçoivent que des messages de tâche et
 ne renvoient que des messages de résultat (ADR-0003). L'extraction des archives se fait
-aussi dans un worker dédié (`worker-ingest`), jamais dans l'API.
+aussi dans un worker dédié (`worker-ingest`), jamais dans l'API. Les moteurs d'analyse
+reçoivent l'arbre des fichiers extraits, en lecture seule (`store/extracted`), ou la preuve
+elle-même quand ce n'est pas une archive (ADR-0019).
 
 ### Storage Plane
 

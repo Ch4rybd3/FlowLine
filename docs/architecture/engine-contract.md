@@ -52,8 +52,27 @@ paramètres validés, les **chemins** des fichiers secrets (jamais leur valeur) 
 - écrit stdout/stderr dans des fichiers `0600`, plafonnés, puis masque les secrets.
 
 !!! note "RLIMIT_NPROC"
-    Cette limite est comptée par utilisateur. Elle n'est fiable que si chaque worker utilise
-    un uid dédié, ce que prévoit l'ADR-0007.
+    Cette limite est comptée par uid **sur tout l'hôte**. Les conteneurs tournent avec l'uid
+    du propriétaire de `./data` : sur un poste de travail, cet uid possède déjà de nombreux
+    processus, et la limite interdit alors tout `fork` au moteur. C'est sans gêne pour
+    `ingest`, qui n'en a pas besoin, mais bloquant pour un moteur multiprocessus. Plaso
+    lève donc cette limite pour son invocation : le nombre de processus est borné par le
+    `pids_limit` du conteneur (cgroup) (ADR-0019).
+
+## Paramètres de moteur
+
+Un moteur peut déclarer des `parameters` scalaires dans `config/engines.yaml`. Ils sont
+copiés dans chaque tâche et enregistrés avec elle. L'adaptateur en contrôle les noms
+(`capabilities().parameters`), les types et les bornes. Ce ne sont jamais des lignes de
+commande libres, et un profil ne peut pas en ajouter.
+
+## Entrées d'une tâche
+
+- Pré-tâches (`integrity_check`, `ingest`) : la preuve, en lecture seule.
+- Tâches d'analyse : l'arbre des fichiers extraits par la pré-tâche dont elles dépendent
+  (`InputDescriptor.kind = "tree"`, sous `extracted/`, en lecture seule), ou la preuve
+  elle-même si rien n'a été extrait. Le worker refuse un arbre hors de `extracted/`, un
+  fichier présenté comme arbre ou un lien symbolique.
 
 ## Ajouter un moteur (à partir de la Phase 3)
 

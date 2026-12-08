@@ -20,8 +20,13 @@ CONTENT = b"synthetic evidence content\n" * 100
 
 
 def _run(platform: Platform, worker, rounds: int = 6) -> None:  # type: ignore[no-untyped-def]
-    """Drive the given core worker together with an ingest worker."""
-    platform.run(worker, platform.make_worker("worker_ingest", "worker_ingest-run"), rounds=rounds)
+    """Drive the given core worker together with an ingest and a (synthetic) Plaso worker."""
+    platform.run(
+        worker,
+        platform.make_worker("worker_ingest", "worker_ingest-run"),
+        platform.make_worker("worker_plaso", "worker_plaso-run"),
+        rounds=rounds,
+    )
 
 
 def test_integrity_job_succeeds_and_keeps_native_output(platform: Platform) -> None:
@@ -98,7 +103,8 @@ def test_tampered_evidence_fails_integrity(platform: Platform) -> None:
 
 def test_profile_with_unavailable_engines_is_partial_not_succeeded(platform: Platform) -> None:
     """Unavailable engines make the job partial only when the inventory holds artifacts
-    they would have processed (SYNTHETIC archive with an EVTX signature)."""
+    they would have processed (SYNTHETIC archive with an EVTX signature). Plaso runs
+    (synthetic tools) on the extracted tree."""
     case_id = platform.create_case()
     archive = io.BytesIO()
     with zipfile.ZipFile(archive, "w") as z:
@@ -110,21 +116,27 @@ def test_profile_with_unavailable_engines_is_partial_not_succeeded(platform: Pla
     assert job["status"] == "partial"
     assert "engines unavailable" in job["status_reason"]
     by_engine = {e["engine_id"]: e for e in job["plan"] if e["stage"] == "analysis"}
-    assert by_engine["plaso"]["status"] == "unavailable"
+    assert by_engine["plaso"]["status"] == "scheduled"
+    assert "windows_evtx" in by_engine["plaso"]["reason"]
     assert by_engine["evtxecmd"]["status"] == "unavailable"
     assert "windows_evtx" in by_engine["evtxecmd"]["reason"]
     assert by_engine["webhistory"]["status"] == "not_applicable"
 
 
-def test_profile_without_matching_artifacts_succeeds(platform: Platform) -> None:
+def test_unrecognized_file_goes_to_plaso_only(platform: Platform) -> None:
+    """A file FlowLine does not classify is reported as unrecognized and given to Plaso,
+    which recognizes its inputs itself (ADR-0019); the other engines do not apply."""
     case_id = platform.create_case()
     evidence = platform.upload(case_id, CONTENT)
     job_id = platform.create_job(case_id, [evidence["id"]], profile="standard")
     _run(platform, platform.make_worker())
     job = platform.job(job_id)["job"]
     assert job["status"] == "succeeded", job
-    statuses = {e["status"] for e in job["plan"] if e["stage"] == "analysis"}
-    assert statuses == {"not_applicable"}
+    by_engine = {e["engine_id"]: e for e in job["plan"] if e["stage"] == "analysis"}
+    assert by_engine["plaso"]["status"] == "scheduled"
+    assert "1 unrecognized files" in by_engine["plaso"]["reason"]
+    assert by_engine["evtxecmd"]["status"] == "not_applicable"
+    assert by_engine["webhistory"]["status"] == "not_applicable"
 
 
 def test_cancel_queued_job_never_reaches_worker(platform: Platform) -> None:
@@ -300,8 +312,17 @@ def test_engines_endpoint_reports_worker_health(platform: Platform) -> None:
     integrity = next(e for e in data["engines"] if e["id"] == "integrity_check")
     assert integrity["enabled"] and integrity["reported"][0]["available"]
     plaso = next(e for e in data["engines"] if e["id"] == "plaso")
-    assert plaso["integration_status"] == "planned" and not plaso["enabled"]
+    assert plaso["integration_status"] == "integrated" and plaso["enabled"]
+    assert plaso["reported"] == []  # no Plaso worker has reported yet
+    evtx = next(e for e in data["engines"] if e["id"] == "evtxecmd")
+    assert evtx["integration_status"] == "planned" and not evtx["enabled"]
     assert data["workers"][0]["online"]
+    platform.make_worker("worker_plaso").tick()
+    platform.orchestrator.tick()
+    data = platform.client.get("/api/v1/engines", headers=platform.headers()).json()
+    plaso = next(e for e in data["engines"] if e["id"] == "plaso")
+    assert plaso["reported"][0]["available"]
+    assert plaso["reported"][0]["version"] == "plaso 0.0.0-synthetic (synthetic)"
 
 
 def test_worker_and_orchestrator_survive_queue_errors(platform: Platform, monkeypatch) -> None:  # type: ignore[no-untyped-def]

@@ -8,10 +8,11 @@ Chaque moteur intégré dispose d'une fiche (voir le [modèle](template.md)).
 |---|---|---|---|
 | GNU `sha256sum` (`integrity_check`) | `worker-core` | Vérification d'intégrité des preuves, **pas un parseur** | [integrity_check](integrity_check.md) |
 | py7zr, pyzipper, zipfile, tarfile, libmagic (`ingest`) | `worker-ingest` | Identification et extraction sûre des archives, inventaire, **pas un parseur** | [ingest](ingest.md) |
+| Plaso / log2timeline 20261027 (`plaso`) | `worker-plaso` | Timeline : stockage `.plaso`, exports JSONL et CSV | [plaso](plaso.md) |
 
-## Moteurs forensic
+## Moteurs forensic prévus
 
-!!! info "Aucun moteur forensic intégré"
+!!! info "Moteurs pas encore intégrés"
     Les moteurs ci-dessous sont déclarés dans `config/engines.yaml` au niveau `planned` :
     aucun adaptateur, aucune image, aucun test réel. Leur présence ne signifie pas qu'ils
     fonctionnent. Un profil qui les cite produit un job `partial` si l'inventaire contient des
@@ -21,7 +22,6 @@ Chaque moteur intégré dispose d'une fiche (voir le [modèle](template.md)).
 
 | Moteur | Worker prévu | Phase | État |
 |---|---|---|---|
-| Plaso / log2timeline | `worker-plaso` | 3 | planned |
 | MFTECmd, PECmd, EvtxECmd, AmcacheParser, RECmd | `worker-specialized` | 4 | planned |
 | Hayabusa, Chainsaw | `worker-specialized` | 4 | planned |
 | forensic-webhistory | `worker-webhistory` | 4 | planned |

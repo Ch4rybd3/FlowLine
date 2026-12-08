@@ -18,7 +18,8 @@ expect() {
 }
 cond() { local desc="$1"; shift; if "$@"; then pass "$desc"; else fail "$desc"; fi; }
 
-services=(database queue api orchestrator worker-core worker-ingest)
+services=(database queue api orchestrator worker-core worker-ingest worker-plaso)
+workers=(worker-core worker-ingest worker-plaso)
 
 for svc in "${services[@]}"; do
   cid="$(docker compose ps -q "$svc")"
@@ -48,7 +49,7 @@ case "$published" in
   *) fail "API published on loopback only ($published)" ;;
 esac
 
-for w in worker-core worker-ingest; do
+for w in "${workers[@]}"; do
   check_not "$w has no outbound network access" \
     docker compose exec -T "$w" python -c 'import socket; socket.create_connection(("1.1.1.1", 443), timeout=5)'
   check_not "$w cannot reach the database" \
@@ -57,15 +58,26 @@ for w in worker-core worker-ingest; do
     docker compose exec -T "$w" python -c 'import socket; socket.create_connection(("queue", 6379), timeout=5)'
 done
 
-for w in worker-core worker-ingest; do
+for w in "${workers[@]}"; do
   echo "worker isolation ($w)"
   worker_cid="$(docker compose ps -q "$w")"
   expect "sees evidence read-only" 'evidence:false' \
     docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data/store/evidence"}}evidence:{{.RW}}{{end}}{{end}}' "$worker_cid"
   check_not "cannot write evidence" \
     docker compose exec -T "$w" sh -c 'touch /data/store/evidence/probe'
-  check_not "does not see results, extracted files, uploads or other staging areas" \
-    docker compose exec -T "$w" sh -c 'ls /data/store/results || ls /data/store/extracted || ls /data/staging/worker_plaso || ls /data/incoming'
+  check_not "does not see results, uploads or the database files" \
+    docker compose exec -T "$w" sh -c 'ls /data/store/results || ls /data/incoming || ls /data/postgres'
+  if [[ "$w" == worker-plaso ]]; then
+    expect "sees extracted files read-only" 'extracted:false' \
+      docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data/store/extracted"}}extracted:{{.RW}}{{end}}{{end}}' "$worker_cid"
+    check_not "cannot write extracted files" \
+      docker compose exec -T "$w" sh -c 'touch /data/store/extracted/probe'
+    check_not "does not see other staging areas" \
+      docker compose exec -T "$w" sh -c 'ls /data/staging/worker_ingest || ls /data/staging/worker_core'
+  else
+    check_not "does not see extracted files or the Plaso staging area" \
+      docker compose exec -T "$w" sh -c 'ls /data/store/extracted || ls /data/staging/worker_plaso'
+  fi
   check_not "has no database secret" \
     docker compose exec -T "$w" sh -c 'ls /run/secrets/postgres_password'
 done
@@ -102,6 +114,12 @@ if [[ -r secrets/valkey_worker_core_password ]]; then
   expect "worker user cannot kill client connections" 'NOPERM' wcli CLIENT KILL TYPE normal
   expect "worker user cannot read keys" 'NOPERM' wcli GET flowline:secret:probe
   expect "worker_core user cannot consume archive secrets" 'NOPERM' wcli GETDEL flowline:secret:probe
+fi
+
+if [[ -r secrets/valkey_worker_plaso_password ]]; then
+  pcli() { docker compose exec -T -e REDISCLI_AUTH="$(cat secrets/valkey_worker_plaso_password)" queue valkey-cli --user worker_plaso "$@"; }
+  expect "worker_plaso user cannot consume archive secrets" 'NOPERM' pcli GETDEL flowline:secret:probe
+  expect "worker_plaso user cannot read another worker's stream" 'NOPERM' pcli XRANGE flowline:q:worker_ingest - +
 fi
 
 if [[ -r secrets/valkey_api_password && -r secrets/valkey_worker_ingest_password ]]; then

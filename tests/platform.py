@@ -1,7 +1,9 @@
 """In-process FlowLine platform for tests: real code, SQLite, in-memory transport.
 
-The integrity engine runs the real /usr/bin/sha256sum. No forensic engine is
-simulated; the synthetic adapter used in contract tests lives elsewhere.
+The integrity engine runs the real /usr/bin/sha256sum and the ingest engine the
+real extraction code. worker_plaso runs the real Plaso adapter and run driver
+with SYNTHETIC stand-ins for the Plaso tools (tests/fixtures/fake_plaso: no real
+forensic result); the real Plaso is tested in the deployed stack (e2e.sh).
 """
 
 from __future__ import annotations
@@ -19,12 +21,23 @@ from flowline.core.config import FlowLineConfig, load_config
 from flowline.database import migrate
 from flowline.database.repository import Repository
 from flowline.database.session import make_engine, make_session_factory, transaction
+from flowline.engines.contract import EngineAdapter
+from flowline.engines.plaso import PlasoAdapter
 from flowline.orchestration.service import Orchestrator
 from flowline.security.process import ProcessRunner, ResourceLimits
 from flowline.storage.local import LocalStorage
 from flowline.transport.memory import MemoryTransport
 from flowline.worker.registry import adapters_for
 from flowline.worker.runtime import WorkerRuntime
+
+FAKE_PLASO = Path(__file__).resolve().parent / "fixtures" / "fake_plaso"
+
+
+def fake_plaso_adapter() -> PlasoAdapter:
+    """The real adapter, pointed at the SYNTHETIC Plaso tools."""
+    return PlasoAdapter(
+        tools_dir=FAKE_PLASO, package_init=FAKE_PLASO / "plaso_init.py", image="synthetic"
+    )
 
 
 @dataclass
@@ -48,12 +61,17 @@ class Platform:
             secret_dir = self.root / "secrets-tmpfs"
             secret_dir.mkdir(mode=0o700, exist_ok=True)
         (self.root / "staging" / worker).mkdir(parents=True, exist_ok=True)
+        adapters: dict[str, EngineAdapter] = (
+            {"plaso": fake_plaso_adapter()}
+            if worker == "worker_plaso"
+            else adapters_for(worker, self.config)
+        )
         return WorkerRuntime(
             worker=worker,
             consumer=consumer or f"{worker}-1",
             secret_dir=secret_dir,
             transport=self.transport,
-            adapters=adapters_for(worker, self.config),
+            adapters=adapters,
             store_root=self.root / "store",
             staging_root=self.root / "staging" / worker,
             runner=ProcessRunner(kill_grace_seconds=1, max_stream_bytes=1024 * 1024),
@@ -62,9 +80,14 @@ class Platform:
         )
 
     def run(self, *workers: WorkerRuntime, rounds: int = 6) -> None:
-        """Drive orchestrator and workers (worker_core and worker_ingest by default)."""
+        """Drive orchestrator and workers (worker_core, worker_ingest and worker_plaso
+        by default)."""
         if not workers:
-            workers = (self.make_worker(), self.make_worker("worker_ingest"))
+            workers = (
+                self.make_worker(),
+                self.make_worker("worker_ingest"),
+                self.make_worker("worker_plaso"),
+            )
         for _ in range(rounds):
             self.orchestrator.tick()
             for worker in workers:

@@ -19,7 +19,7 @@ DFIR-IRIS) passera uniquement par son API REST documentée.
 
 | Élément | État | Vérification |
 |---|---|---|
-| Architecture, ADR (0001 à 0018), modèle de menace | Rédigés | Revue humaine |
+| Architecture, ADR (0001 à 0019), modèle de menace | Rédigés | Revue humaine |
 | Modèle de domaine, machine à états | Implémentés | Tests unitaires |
 | Persistance PostgreSQL et migrations Alembic | Implémentées | Tests d'intégration (PostgreSQL réel) |
 | API REST v1 authentifiée (tokens à scopes, audit, limites) | Implémentée | Tests de sécurité et fonctionnels, `e2e.sh` |
@@ -30,13 +30,14 @@ DFIR-IRIS) passera uniquement par son API REST documentée.
 | CLI client et administration | Implémentée | Tests fonctionnels |
 | UI légère (`/ui/`) | Implémentée | CSP testée ; pas de test navigateur automatisé |
 | Health / readiness | Implémentés | Tests, `verify_deployment.sh` |
-| Ingestion : détection de format, extraction sûre (zip, 7z, tar, gzip, xz, bzip2), archives chiffrées, inventaire, familles d'artefacts, fichiers non reconnus signalés | Implémentée (`worker-ingest`) | Tests sur archives hostiles synthétiques, tests fonctionnels, `e2e.sh` ; pas encore de test sur une collecte réelle (UAC, KAPE) |
+| Ingestion : détection de format, extraction sûre (zip, 7z, tar, gzip, xz, bzip2), archives chiffrées, inventaire, familles d'artefacts, fichiers non reconnus signalés | Implémentée (`worker-ingest`) | Tests sur archives hostiles synthétiques, tests fonctionnels, `e2e.sh` ; collecte UAC réelle (tar de 5,2 Go, 22 741 entrées) ; pas encore de collecte KAPE |
 | Planification en deux étapes selon l'inventaire, rétention des fichiers extraits | Implémentée | Tests fonctionnels |
-| Plaso, outils spécialisés, Volatility, images disque | **Phases 3 à 6** | — |
+| Plaso 20261027 (`worker-plaso`) : arbre extrait complet, stockage `.plaso`, exports JSONL et CSV | Intégré (ADR-0019) | Tests avec outils synthétiques ; vrai Plaso sur un jeu de données connu dans `e2e.sh` (événements attendus vérifiés) ; UAC_RESULT |
+| Outils spécialisés, Volatility, images disque | **Phases 4 à 6** | — |
 | Normalisation, rapports | **Phase 7** | — |
 
 ## Trois ensembles documentaires
 
 - **Architecture & développement** : fonctionnement interne, décisions, contrats, sécurité.
 - **Documentation utilisateur** : installation, configuration, utilisation.
-- **Référence des outils** : une fiche par outil intégré (aujourd'hui `sha256sum` pour l'intégrité, aucun moteur forensic).
+- **Référence des outils** : une fiche par outil intégré (`sha256sum` pour l'intégrité, `ingest` pour l'extraction, Plaso).

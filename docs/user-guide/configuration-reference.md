@@ -80,6 +80,8 @@ Each entry of `engines`:
 | `max_concurrency` | int \| None | `null` | >= 1, <= 64 | Per-engine concurrent tasks. |  |
 | `timeout_seconds` | int \| None | `null` | >= 10, <= 604800 | Engine timeout; overrides the default. |  |
 | `produces` | list | `["native"]` |  | Output roles the engine may produce. 'extraction' (files extracted from evidence, stored under extracted/) is accepted only from engines declaring it. | Output trees of an undeclared role are refused by the orchestrator. |
+| `accepts_unrecognized` | bool | `false` |  | The engine recognizes its inputs itself (e.g. Plaso parser signatures): it is also scheduled when the inventory holds files FlowLine did not classify, and it receives the whole extracted tree (ADR-0019). |  |
+| `parameters` | dict | `{}` |  | Engine parameters copied into every task of the engine (recorded with each attempt). Names and types are checked by the engine adapter. | Only scalar values; adapters refuse unknown names. Never free-form command lines. |
 | `accepts_secrets` | bool | `false` |  | Whether the engine receives the archive password given for an evidence item (single-use, through a private temporary file). | Only the engine that opens archives needs it; no other engine ever receives it. |
 | `network_access` | false | `false` |  | Engines never get outbound network access in this version. | Fixed to false; a future change requires an ADR. |
 

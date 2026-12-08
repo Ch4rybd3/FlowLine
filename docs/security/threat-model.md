@@ -49,7 +49,9 @@ ni épuiser durablement les ressources de l'hôte.
 | Secret dans les logs ou les sorties capturées | Masquage de stdout/stderr, de l'invocation et des messages d'erreur | `security/process.py`, `engines/contract.py` | Appliqué (tests) |
 | Fuite des variables d'environnement du worker vers le moteur | Environnement non hérité | `security/process.py` | Appliqué (tests) |
 | Moteur qui ne termine jamais, processus orphelins | Timeout obligatoire, kill du groupe de processus, SIGKILL après délai de grâce | `security/process.py` | Appliqué (tests) |
-| Épuisement mémoire, fork bomb, fichiers géants | rlimits par processus ; limites mémoire et pids des conteneurs | code + compose | Appliqué (tests et `verify_deployment.sh`) |
+| Épuisement mémoire, fork bomb, fichiers géants | rlimits par processus ; limites mémoire et pids des conteneurs. Plaso, multiprocessus, n'a pas `RLIMIT_NPROC` (compté par uid sur l'hôte) : le `pids_limit` du conteneur (512) le borne | code + compose | Appliqué (tests et `verify_deployment.sh`) |
+| Parseur Plaso compromis par une preuve hostile | Image officielle épinglée, non-root, rootfs en lecture seule, sans capacité ni réseau sortant, sans base ni secret d'archive ; preuves et fichiers extraits en lecture seule ; écrit seulement son staging, importé par copie (ADR-0018) | compose, `engines/plaso.py` | Appliqué (`verify_deployment.sh`, tests) |
+| Lecture par Plaso des extractions d'autres preuves | Montage `store/extracted` en lecture seule, commun à toutes les extractions présentes (comme `store/evidence`) ; rétention `on_job_success` et purge réduisent ce qui reste | compose | Accepté (ADR-0019) |
 | Core dump contenant des données de preuve | `RLIMIT_CORE=0` | `security/process.py` | Appliqué (tests) |
 | Lien symbolique en entrée ou en sortie d'un moteur | Entrées symlink refusées, sorties symlink ignorées | `engines/contract.py` | Appliqué (tests) |
 | Traversée de chemin via une clé de stockage | Clés générées à partir d'UUID, validation stricte | `core/models.py`, `storage/base.py` | Appliqué (tests) |

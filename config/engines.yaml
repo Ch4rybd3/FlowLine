@@ -3,7 +3,7 @@
 #   planned      - declared for planning only: no adapter, cannot be enabled
 #   experimental - adapter exists, not yet validated on reference data
 #   integrated   - adapter and real tests exist
-# No forensic engine is integrated yet (see docs/engines/). integrity_check and
+# Plaso is the first integrated forensic engine (Phase 3). integrity_check and
 # ingest are not forensic parsers: integrity_check re-computes the SHA-256 of
 # evidence with GNU coreutils sha256sum; ingest identifies the evidence format and
 # safely extracts collection archives (ZIP, 7z, TAR, GZIP/BZIP2/XZ) with standard
@@ -25,12 +25,28 @@ engines:
     timeout_seconds: 21600
     produces: [native, extraction]
     accepts_secrets: true
+  # Plaso receives the whole extracted tree (or the evidence file when it is not an
+  # archive) and selects files with its own parser signatures (ADR-0019): it is
+  # also scheduled for files FlowLine did not classify (accepts_unrecognized).
+  # Disk images are processed in Phase 6, after validation: not accepted yet.
   - id: plaso
     name: Plaso / log2timeline
-    integration_status: planned
+    integration_status: integrated
+    enabled: true
     worker: worker_plaso
     accepted_families: [windows_evtx, windows_prefetch, windows_registry_hive, windows_mft,
-                        browser_chromium_history, browser_firefox_history, linux_logs, disk_image]
+                        windows_amcache, browser_chromium_history, browser_firefox_history,
+                        linux_logs]
+    accepts_unrecognized: true
+    timeout_seconds: 86400
+    max_concurrency: 1
+    parameters:
+      workers: 4                                # log2timeline --workers
+      process_memory_limit_bytes: 4294967296    # --process_memory_limit (4 GiB)
+      worker_memory_limit_bytes: 2147483648     # --worker_memory_limit (2 GiB)
+      parsers: "!filestat"                      # all parsers but filestat (ADR-0019)
+      export_jsonl: true                        # psort -o json_line
+      export_csv: true                          # psort -o dynamic
   - id: mftecmd
     name: MFTECmd
     integration_status: planned

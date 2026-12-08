@@ -30,14 +30,42 @@ Pour chaque preuve, le job commence par deux **pré-tâches** enchaînées :
    contenu, les archives sont extraites de façon sûre et l'inventaire est dressé.
 
 Les moteurs du profil sont ensuite planifiés **d'après l'inventaire** : un moteur n'est
-lancé que si la preuve contient des artefacts qu'il sait traiter.
+lancé que si la preuve contient des artefacts qu'il sait traiter. Plaso fait sa propre
+reconnaissance : il est lancé dès que l'inventaire contient des fichiers, classés ou non par
+FlowLine, et il reçoit **tout** l'arbre extrait (ADR-0019).
 
 ## Profils disponibles
 
 | Profil | Effet actuel |
 |---|---|
 | `inventory` | Pré-tâches seules : intégrité, identification, extraction et inventaire. Le job peut être `succeeded`. |
-| `standard`, `timeline`, `windows_full`, `memory`, `browser` | Pré-tâches, puis moteurs encore non intégrés. Si l'inventaire contient des artefacts qu'ils auraient traités, le job se termine en `partial` (« engine disabled », avec les familles concernées) ; sinon ces moteurs sont `not_applicable`. |
+| `timeline` | Pré-tâches, puis **Plaso** sur tout l'arbre extrait (ou la preuve si ce n'est pas une archive). Le job peut être `succeeded`. |
+| `standard`, `windows_full`, `browser` | Pré-tâches, Plaso, puis des moteurs encore non intégrés (Phase 4). Si l'inventaire contient des artefacts que ces derniers auraient traités, le job se termine en `partial` (« engine disabled », avec les familles concernées) ; sinon ils sont `not_applicable`. Avec `browser`, Plaso n'est lancé que si l'inventaire contient des historiques de navigateur. |
+| `memory` | Volatility, pas encore intégré (Phase 5) |
+
+## Résultats de Plaso
+
+Pour chaque preuve, la tâche `plaso` conserve, avec leur SHA-256 :
+
+| Fichier | Contenu |
+|---|---|
+| `timeline.plaso` | Stockage Plaso natif, à rouvrir avec `psort.py` ou `pinfo.py` |
+| `timeline.jsonl` | Tous les événements, un objet JSON par ligne, en UTC, sans déduplication |
+| `timeline.csv` | Tous les événements au format CSV `dynamic` de psort, en UTC |
+| `pinfo.json` | Description du stockage : session, nombre d'événements par parseur, avertissements |
+| `plaso_run.json` | Commandes exécutées, codes retour, durées, compteurs |
+| `log2timeline.log.gz` | Journal de Plaso |
+
+```bash
+flowline artifact list <job_id>                        # liste, avec les SHA-256
+flowline artifact download <artifact_id> -o timeline.jsonl
+```
+
+Les avertissements de Plaso (fichiers ou enregistrements qu'un parseur n'a pas pu lire)
+apparaissent dans les erreurs de la tentative avec leur nombre ; le détail est dans
+`pinfo.json`. Le chemin d'un événement (`display_name`) commence par le chemin de stockage
+de FlowLine (`/data/store/extracted/<cas>/<preuve>/<tâche>/attempt-N/`), suivi du chemin
+dans la collecte. Voir la [fiche Plaso](../engines/plaso.md).
 
 ## États finaux
 

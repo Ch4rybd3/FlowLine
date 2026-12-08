@@ -62,6 +62,10 @@ class InputDescriptor(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     storage_key: StorageKey
+    # "file": an evidence object. "tree": the files extracted from an evidence item
+    # (a directory under extracted/); sha256 is then the evidence hash (provenance)
+    # and size_bytes the total size of the extracted files.
+    kind: Literal["file", "tree"] = "file"
     sha256: Sha256
     size_bytes: Annotated[int, Field(ge=0)]
     # Generic evidence metadata (never used as a path).

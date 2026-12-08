@@ -3,6 +3,8 @@
 The worker never accesses the database. It only sees:
 - its dispatch stream and its own result stream (Valkey ACL);
 - evidence, read-only (``<store>/evidence``);
+- for analysis workers (worker_plaso): the extracted files, read-only
+  (``<store>/extracted``), when a task receives an extracted tree (ADR-0019);
 - its staging area, where each attempt gets ``work/``, ``out/`` and ``logs/``;
 - for worker_ingest only: single-use archive secrets, taken (GETDEL) from the queue
   and written to a 0600 file on a private tmpfs for the duration of the attempt.
@@ -239,7 +241,7 @@ class WorkerRuntime:
             dirs[name] = attempt_dir / name
             dirs[name].mkdir(mode=0o750)
         try:
-            inputs = [self._resolve_input(i.storage_key) for i in message.inputs]
+            inputs = [self._resolve_input(i.storage_key, i.kind) for i in message.inputs]
         except InvalidInputError as exc:
             self._send_failure(message, ErrorCategory.INVALID_INPUT, str(exc))
             return
@@ -372,14 +374,18 @@ class WorkerRuntime:
         )
         log.info("attempt finished", extra={**context, "status": status.value})
 
-    def _resolve_input(self, key: str) -> Path:
-        """Map an evidence storage key to its read-only path. Only evidence is readable."""
+    def _resolve_input(self, key: str, kind: str = "file") -> Path:
+        """Map an input storage key to its read-only path: an evidence object, or a
+        directory of extracted files (``kind == "tree"``). Nothing else is readable."""
         try:
             validate_storage_key(key)
         except ValueError as exc:
             raise InvalidInputError(f"invalid input key: {exc}") from exc
-        if not key.startswith("evidence/"):
-            raise InvalidInputError("inputs must be evidence objects")
+        expected = "extracted/" if kind == "tree" else "evidence/"
+        if not key.startswith(expected):
+            raise InvalidInputError(
+                "inputs must be evidence objects or extracted trees of the matching kind"
+            )
         path = self.store_root.joinpath(*key.split("/"))
         current = self.store_root
         for part in key.split("/"):
@@ -390,7 +396,10 @@ class WorkerRuntime:
             st = path.lstat()
         except FileNotFoundError as exc:
             raise InvalidInputError("input object not found") from exc
-        if not stat.S_ISREG(st.st_mode):
+        if kind == "tree":
+            if not stat.S_ISDIR(st.st_mode):
+                raise InvalidInputError("extracted tree is not a directory")
+        elif not stat.S_ISREG(st.st_mode):
             raise InvalidInputError("input object is not a regular file")
         return path
 

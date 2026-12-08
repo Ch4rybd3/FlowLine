@@ -254,7 +254,7 @@ class Orchestrator:
             priority=job.priority,
             input_evidence_ids=[str(planned.evidence_id)],
             input_artifact_ids=[],
-            parameters={},
+            parameters=dict(planned.parameters),
             max_attempts=planned.max_attempts,
             timeout_seconds=planned.timeout_seconds,
             status=RunStatus.PENDING.value,
@@ -296,8 +296,10 @@ class Orchestrator:
         ]
         if any(t.status not in TERMINAL_VALUES for t in pre):
             return
-        families, reason = self._evidence_families(s, pre)
-        plan = build_analysis_plan(self.config, job.profile, link.evidence_id, families, reason)
+        families, unrecognized, reason = self._evidence_families(s, pre)
+        plan = build_analysis_plan(
+            self.config, job.profile, link.evidence_id, families, reason, unrecognized
+        )
         existing = {
             t.engine_id
             for t in job.tasks
@@ -334,23 +336,60 @@ class Orchestrator:
             },
         )
 
-    def _evidence_families(self, s: Session, pre: list[TaskRow]) -> tuple[set[str], str]:
-        """Artifact families of an evidence item, from the extraction of its pre-tasks."""
+    def _evidence_families(self, s: Session, pre: list[TaskRow]) -> tuple[set[str], int, str]:
+        """Artifact families and unrecognized file count of an evidence item, from the
+        extraction of its pre-tasks."""
         extracting = [t for t in pre if "extraction" in self._produces(t.engine_id)]
         if not extracting:
-            return set(), "no inventory (no extraction engine among the pre-tasks)"
+            return set(), 0, "no inventory (no extraction engine among the pre-tasks)"
         task = extracting[-1]
         if task.status not in USABLE_DEPENDENCY:
-            return set(), f"no inventory ({task.engine_id} {task.status})"
-        extraction = s.scalars(
+            return set(), 0, f"no inventory ({task.engine_id} {task.status})"
+        extraction = self._latest_extraction(s, [str(task.id)])
+        if extraction is None:
+            return set(), 0, "no inventory recorded"
+        return set(extraction.family_counts), extraction.unrecognized_files, ""
+
+    @staticmethod
+    def _latest_extraction(s: Session, task_ids: list[str]) -> ExtractionRow | None:
+        if not task_ids:
+            return None
+        return s.scalars(
             select(ExtractionRow)
-            .where(ExtractionRow.task_id == task.id)
-            .order_by(ExtractionRow.attempt_number.desc())
+            .where(ExtractionRow.task_id.in_([UUID(t) for t in task_ids]))
+            .order_by(ExtractionRow.created_at.desc(), ExtractionRow.attempt_number.desc())
             .limit(1)
         ).first()
-        if extraction is None:
-            return set(), "no inventory recorded"
-        return set(extraction.family_counts), ""
+
+    def _analysis_input(self, s: Session, task: TaskRow, evidence: EvidenceRow) -> InputDescriptor:
+        """Input of an analysis task: the files extracted from its evidence item by a
+        pre-task it depends on, or the evidence item itself when nothing was extracted
+        (not an archive). Raises InvalidInputError when the extracted files are gone."""
+        file_input = InputDescriptor(
+            storage_key=evidence.storage_key,
+            sha256=evidence.sha256,
+            size_bytes=evidence.size_bytes,
+            display_name=evidence.original_filename,
+            declared_kind=evidence.declared_kind,
+        )
+        if task.engine_id in self.pre_tasks:
+            return file_input
+        extraction = self._latest_extraction(s, list(task.depends_on))
+        if extraction is None or extraction.storage_prefix is None:
+            return file_input
+        if extraction.cleaned_at is not None:
+            raise InvalidInputError(
+                "the extracted files of this evidence item were removed (retention or purge): "
+                "create a new job to extract them again"
+            )
+        return InputDescriptor(
+            storage_key=extraction.storage_prefix,
+            kind="tree",
+            sha256=evidence.sha256,
+            size_bytes=extraction.bytes_stored,
+            display_name=evidence.original_filename,
+            declared_kind=evidence.declared_kind,
+        )
 
     def _produces(self, engine_id: str) -> frozenset[str]:
         engine = self.config.engines.get(engine_id)
@@ -400,6 +439,16 @@ class Orchestrator:
                 )
                 if per_engine[task.engine_id] >= limit:
                     continue
+                try:
+                    for e in task.input_evidence_ids:
+                        evidence_row = s.get(EvidenceRow, UUID(e))
+                        if evidence_row is not None:
+                            self._analysis_input(s, task, evidence_row)
+                except InvalidInputError as exc:
+                    task.status = ensure_transition(RunStatus.PENDING, RunStatus.FAILED).value
+                    task.status_reason = f"{ErrorCategory.INVALID_INPUT.value}: {exc}"[:1024]
+                    Repository(s).refresh_job_status(job)
+                    continue
                 number = len(task.attempts) + 1
                 s.add(
                     TaskAttemptRow(
@@ -436,17 +485,7 @@ class Orchestrator:
             assert job is not None  # noqa: S101
             attempt = next(a for a in task.attempts if a.number == number)
             evidence = [s.get(EvidenceRow, UUID(e)) for e in task.input_evidence_ids]
-            inputs = [
-                InputDescriptor(
-                    storage_key=e.storage_key,
-                    sha256=e.sha256,
-                    size_bytes=e.size_bytes,
-                    display_name=e.original_filename,
-                    declared_kind=e.declared_kind,
-                )
-                for e in evidence
-                if e is not None
-            ]
+            inputs = [self._analysis_input(s, task, e) for e in evidence if e is not None]
             message = TaskDispatchV1(
                 case_id=job.case_id,
                 job_id=job.id,

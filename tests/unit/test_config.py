@@ -22,17 +22,39 @@ def test_shipped_configuration_is_valid() -> None:
     assert cfg.storage.backend == "local"
 
 
-def test_no_forensic_engine_is_enabled_or_integrated_yet() -> None:
-    """Only non-parser engines are integrated in Phase 2: the integrity check
-    (sha256sum) and ingest (identification and archive extraction, ADR-0014)."""
+def test_only_validated_engines_are_enabled() -> None:
+    """Phase 3: the integrity check (sha256sum), ingest (identification and archive
+    extraction, ADR-0014) and Plaso, the first forensic engine (ADR-0019)."""
     cfg = load_config(CONFIG_DIR)
     enabled = [e.id for e in cfg.engines.engines if e.enabled]
-    assert enabled == ["integrity_check", "ingest"]
+    assert enabled == ["integrity_check", "ingest", "plaso"]
     others = [e for e in cfg.engines.engines if e.id not in enabled]
     assert all(e.integration_status.value == "planned" for e in others)
     # Only ingest may produce extracted trees and receive archive passwords.
     assert [e.id for e in cfg.engines.engines if "extraction" in e.produces] == ["ingest"]
     assert [e.id for e in cfg.engines.engines if e.accepts_secrets] == ["ingest"]
+    # Only Plaso recognizes its inputs itself; disk and memory images wait for Phases 5-6.
+    assert [e.id for e in cfg.engines.engines if e.accepts_unrecognized] == ["plaso"]
+    plaso = cfg.engines.get("plaso")
+    assert plaso is not None
+    assert not {"disk_image", "memory_image"} & set(plaso.accepted_families)
+    assert plaso.parameters["parsers"] == "!filestat"
+
+
+def test_engine_parameters_are_scalars_without_free_form_text(config_copy: Path) -> None:
+    def add(d: dict) -> None:  # type: ignore[type-arg]
+        d["engines"][2]["parameters"] = {"parsers": "!filestat; rm -rf /"}
+
+    _edit(config_copy, "engines.yaml", add)
+    with pytest.raises(ConfigurationError):
+        load_config(config_copy)
+
+    def nested(d: dict) -> None:  # type: ignore[type-arg]
+        d["engines"][2]["parameters"] = {"workers": [1, 2]}
+
+    _edit(config_copy, "engines.yaml", nested)
+    with pytest.raises(ConfigurationError):
+        load_config(config_copy)
 
 
 def test_pre_task_must_reference_a_declared_engine(config_copy: Path) -> None:

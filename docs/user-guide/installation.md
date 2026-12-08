@@ -11,7 +11,14 @@
   Python 3.12 si besoin).
 - Disque : prévoir environ **3 fois la taille des preuves** pendant un traitement (preuve
   conservée, staging du worker d'ingestion, fichiers extraits), sur le disque de
-  `FLOWLINE_DATA_DIR`. Exemple mesuré : une collecte UAC de 5,2 Go donne 5,6 Go extraits.
+  `FLOWLINE_DATA_DIR`, **plus les résultats de Plaso**, qui restent (stockage `.plaso` et
+  exports JSONL et CSV). Exemple mesuré : une collecte UAC de 5,2 Go donne 5,6 Go extraits.
+- Mémoire : le worker Plaso est limité à `FLOWLINE_PLASO_MEMORY` (8 GiB par défaut, dans
+  `.env`). Sur une machine plus petite, baissez cette valeur et, dans
+  `config/engines.yaml`, le nombre de workers Plaso et leurs limites (voir la
+  [fiche Plaso](../engines/plaso.md)).
+- Réseau à l'installation : les images de base (dont l'image officielle Plaso, environ
+  650 Mo) et les dépendances sont téléchargées, toujours par digest ou depuis `uv.lock`.
 
 ## Procédure
 
@@ -35,14 +42,15 @@ valeurs par défaut : données dans `./data`, API sur `127.0.0.1:8000`).
 2. crée `.env` depuis `.env.example` s'il n'existe pas, et renseigne `FLOWLINE_UID` /
    `FLOWLINE_GID` s'ils sont vides ;
 3. crée `data/` (`0700`) avec `data/postgres/` et
-   `data/pipeline/{store/evidence,incoming,staging/worker_core,staging/worker_ingest}`,
+   `data/pipeline/{store/evidence,store/extracted,incoming,staging/worker_core,staging/worker_ingest,staging/worker_plaso}`,
    ainsi que `secrets/` (`0700`) ;
 4. génère des secrets aléatoires (`0600`), sans jamais écraser ceux qui existent déjà :
    mot de passe PostgreSQL et un mot de passe Valkey par composant (`api`,
-   `orchestrator`, `worker_core`, `worker_ingest`). Il écrit ensuite l'ACL Valkey, qui ne
+   `orchestrator`, `worker_core`, `worker_ingest`, `worker_plaso`). Il écrit ensuite l'ACL Valkey, qui ne
    contient que leurs empreintes ;
 5. valide la configuration Compose, construit les images `flowline-control`,
-   `flowline-worker-core` et `flowline-worker-ingest`, puis valide la configuration FlowLine ;
+   `flowline-worker-core`, `flowline-worker-ingest` et `flowline-worker-plaso`, puis valide
+   la configuration FlowLine ;
 6. avec `--start` : démarre la stack, attend qu'elle soit saine et crée
    `secrets/admin_token` s'il n'existe pas.
 

@@ -17,7 +17,14 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    ValidationError,
+    model_validator,
+)
 
 from flowline.core.errors import ConfigurationError
 from flowline.core.models import IDENTIFIER_PATTERN
@@ -305,6 +312,13 @@ class IntegrationStatus(StrEnum):
     INTEGRATED = "integrated"  # adapter and real tests exist
 
 
+EngineParameter = (
+    Annotated[int, Field(ge=-(2**53), le=2**53)]
+    | bool
+    | Annotated[str, StringConstraints(max_length=256, pattern=r"^[A-Za-z0-9_.,:!/+-]*$")]
+)
+
+
 class EngineConfig(ConfigModel):
     id: EngineId = Field(description="Stable engine identifier.")
     name: str = Field(min_length=1, max_length=128, description="Display name.")
@@ -328,6 +342,20 @@ class EngineConfig(ConfigModel):
         "evidence, stored under extracted/) is accepted only from engines declaring it.",
         json_schema_extra=_sec(
             "Output trees of an undeclared role are refused by the orchestrator."
+        ),
+    )
+    accepts_unrecognized: bool = Field(
+        False,
+        description="The engine recognizes its inputs itself (e.g. Plaso parser signatures): "
+        "it is also scheduled when the inventory holds files FlowLine did not classify, and it "
+        "receives the whole extracted tree (ADR-0019).",
+    )
+    parameters: dict[str, EngineParameter] = Field(
+        default_factory=dict,
+        description="Engine parameters copied into every task of the engine (recorded with "
+        "each attempt). Names and types are checked by the engine adapter.",
+        json_schema_extra=_sec(
+            "Only scalar values; adapters refuse unknown names. Never free-form command lines."
         ),
     )
     accepts_secrets: bool = Field(

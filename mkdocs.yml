@@ -63,6 +63,7 @@ nav:
           - decisions/0016-api-authentication.md
           - decisions/0017-ingestion-and-two-stage-planning.md
           - decisions/0018-trusted-import-from-staging.md
+          - decisions/0019-plaso-integration.md
   - Documentation utilisateur:
       - user-guide/index.md
       - Installation: user-guide/installation.md
@@ -76,4 +77,5 @@ nav:
       - engines/index.md
       - integrity_check: engines/integrity_check.md
       - ingest: engines/ingest.md
+      - plaso: engines/plaso.md
       - Modèle de fiche: engines/template.md

@@ -4,6 +4,40 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added - Phase 3 (Plaso)
+
+- `plaso` engine (Plaso 20261027) and `worker-plaso` worker, built from the official
+  `log2timeline/plaso` image pinned by digest; FlowLine runtime in a separate uv-managed
+  CPython 3.12.16 virtual environment (ADR-0019).
+- Run driver `flowline.plaso.run`: `log2timeline.py`, then `pinfo.py` and `psort.py`
+  exports (`json_line`, `dynamic` CSV, UTC, `--include_all`: no deduplication), without
+  shell and with a minimal environment; report `plaso_run.json` (argv, exit codes,
+  durations, counters). The `.plaso` storage file is made read-only after log2timeline.
+- Analysis tasks receive the whole extracted tree of their evidence item (read-only
+  `extracted/` input, `InputDescriptor.kind = "tree"`), or the evidence file when nothing
+  was extracted; a task whose extracted files were removed fails before dispatch with an
+  explicit message.
+- Engines may declare `accepts_unrecognized` (they recognize inputs themselves) and scalar
+  `parameters` in `engines.yaml`, copied into each task and checked by the adapter.
+- Plaso statuses: `partial` when an export or pinfo fails or the session is aborted;
+  Plaso extraction warnings reported with their count.
+- Deployment: `worker-plaso` service (evidence and extracted files read-only, own staging,
+  `FLOWLINE_PLASO_MEMORY`, pids limit 512), Valkey user `worker_plaso`, checks in
+  `verify_deployment.sh`; `e2e.sh` runs the real Plaso on a known synthetic dataset and
+  checks the expected events.
+- Tests with SYNTHETIC Plaso stand-ins (`tests/fixtures/fake_plaso`) for the adapter,
+  driver and pipeline; Plaso tool reference; ADR-0019.
+
+### Changed - Phase 3
+
+- Plaso is `integrated` and enabled; the `timeline` profile can now succeed.
+- Plaso receives every extracted file, including files FlowLine does not classify (owner
+  decision, ADR-0019); the `filestat` parser is excluded because it would date FlowLine's
+  working copies, not the original files.
+- `RLIMIT_NPROC` is not applied to the Plaso process: it counts every process of the host
+  uid and prevented Plaso from starting its workers in deployment; the container pids
+  limit bounds Plaso instead.
+
 ### Added - Phase 2 (ingestion and inventory)
 
 - `ingest` engine and `worker-ingest` worker: format identification from content

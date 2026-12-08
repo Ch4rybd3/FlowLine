@@ -8,7 +8,9 @@ Planning has two stages (ADR-0017):
 2. When the pre-tasks of an evidence item are finished: the profile engines are
    compared with the artifact families found in its inventory. An engine is
    scheduled only if the inventory holds families it accepts (after the profile
-   filters). Files no engine handles are reported, never processed by a fallback
+   filters), or, for an engine that recognizes its inputs itself
+   (``accepts_unrecognized``, e.g. Plaso), files FlowLine did not classify
+   (ADR-0019). FlowLine never processes a file with a fallback of its own
    (ADR-0014).
 
 An unavailable engine (planned, disabled) makes the job partial only if the
@@ -36,6 +38,7 @@ class PlannedTask:
     timeout_seconds: int
     max_attempts: int
     accepts_secrets: bool = False
+    parameters: dict[str, int | bool | str] = field(default_factory=dict)
 
 
 @dataclass
@@ -65,6 +68,7 @@ def _task(
         timeout_seconds=engine.timeout_seconds or config.security.process.default_timeout_seconds,
         max_attempts=config.pipeline.retry.default_max_attempts,
         accepts_secrets=engine.accepts_secrets,
+        parameters=dict(engine.parameters),
     )
 
 
@@ -118,8 +122,13 @@ def build_analysis_plan(
     evidence_id: UUID,
     families: Collection[str],
     no_inventory_reason: str = "",
+    unrecognized: int = 0,
 ) -> Plan:
-    """Stage 2: profile engines for one evidence item, from its inventory families."""
+    """Stage 2: profile engines for one evidence item, from its inventory families.
+
+    ``unrecognized``: analysable files of the inventory that FlowLine did not classify.
+    They only matter to engines declaring ``accepts_unrecognized``, and only when the
+    profile does not restrict the analysis to some families (``include_families``)."""
     plan = Plan()
     profile = config.profiles.get(profile_id)
     if profile is None:
@@ -129,6 +138,13 @@ def build_analysis_plan(
     for engine_id in profile.engines:
         engine = config.engines.get(engine_id)
         matched = sorted(candidates & set(engine.accepted_families)) if engine else []
+        if (
+            engine is not None
+            and engine.accepts_unrecognized
+            and unrecognized > 0
+            and not profile.include_families
+        ):
+            matched.append(f"{unrecognized} unrecognized files (the engine recognizes them itself)")
         unavailable = _unavailable_reason(engine)
         if not matched:
             reason = no_inventory_reason or "no matching artifacts in the inventory"

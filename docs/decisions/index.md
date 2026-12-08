@@ -22,5 +22,6 @@ Chaque décision structurante est consignée ici (format : ADR-0001).
 | [0016](0016-api-authentication.md) | Authentification et autorisation de l'API | Acceptée | Phase 1 |
 | [0017](0017-ingestion-and-two-stage-planning.md) | Ingestion des preuves et planification en deux étapes | Acceptée | Phase 2 |
 | [0018](0018-trusted-import-from-staging.md) | Import des sorties par copie et parcours par descripteurs | Acceptée | Phase 2 |
+| [0019](0019-plaso-integration.md) | Intégration de Plaso : arbre extrait complet, image officielle, pilote | Acceptée | Phase 3 |
 
 Une ADR acceptée n'est pas réécrite : une nouvelle ADR la remplace (statut « Remplacée par »).

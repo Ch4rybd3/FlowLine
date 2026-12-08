@@ -72,7 +72,8 @@ data_dir="$(env_value FLOWLINE_DATA_DIR)"; data_dir="${data_dir:-./data}"
 info "preparing data directory ${data_dir}"
 mkdir -p "${data_dir}/postgres" \
   "${data_dir}/pipeline/store/evidence" "${data_dir}/pipeline/incoming" \
-  "${data_dir}/pipeline/staging/worker_core" "${data_dir}/pipeline/staging/worker_ingest"
+  "${data_dir}/pipeline/staging/worker_core" "${data_dir}/pipeline/staging/worker_ingest" \
+  "${data_dir}/pipeline/staging/worker_plaso" "${data_dir}/pipeline/store/extracted"
 chmod 700 "${data_dir}" "${data_dir}/postgres" "${data_dir}/pipeline"
 
 info "preparing secrets directory"
@@ -97,6 +98,7 @@ new_secret_file secrets/valkey_api_password
 new_secret_file secrets/valkey_orchestrator_password
 new_secret_file secrets/valkey_worker_core_password
 new_secret_file secrets/valkey_worker_ingest_password
+new_secret_file secrets/valkey_worker_plaso_password
 
 # The ACL file only contains SHA-256 hashes of the passwords, never the passwords.
 # One user per component, least privilege (docs/security/threat-model.md):
@@ -108,6 +110,7 @@ new_secret_file secrets/valkey_worker_ingest_password
 #                  listens to cancellation events. Cannot read other workers' streams.
 #   worker_ingest - same for its own streams, plus GETDEL (consume once) on
 #                  flowline:secret:* (archive passwords).
+#   worker_plaso - like worker_core, for its own streams only.
 acl_hash() { tr -d '\n' < "$1" | sha256sum | cut -d' ' -f1; }
 cat > secrets/valkey_users.acl <<ACL
 user default off resetchannels -@all
@@ -115,6 +118,7 @@ user api on #$(acl_hash secrets/valkey_api_password) resetchannels %W~flowline:s
 user orchestrator on #$(acl_hash secrets/valkey_orchestrator_password) resetchannels ~flowline:q:* ~flowline:r:* &flowline:events:* -@all +@read +@write +@stream +@keyspace +@connection +publish -@dangerous
 user worker_core on #$(acl_hash secrets/valkey_worker_core_password) resetchannels ~flowline:q:worker_core ~flowline:r:worker_core &flowline:events:cancel -@all +@connection +xreadgroup +xack +xadd +subscribe +unsubscribe -@dangerous
 user worker_ingest on #$(acl_hash secrets/valkey_worker_ingest_password) resetchannels ~flowline:q:worker_ingest ~flowline:r:worker_ingest ~flowline:secret:* &flowline:events:cancel -@all +@connection +xreadgroup +xack +xadd +subscribe +unsubscribe +getdel -@dangerous
+user worker_plaso on #$(acl_hash secrets/valkey_worker_plaso_password) resetchannels ~flowline:q:worker_plaso ~flowline:r:worker_plaso &flowline:events:cancel -@all +@connection +xreadgroup +xack +xadd +subscribe +unsubscribe -@dangerous
 ACL
 chmod 600 secrets/valkey_users.acl
 info "wrote secrets/valkey_users.acl"
@@ -124,7 +128,7 @@ info "validating docker-compose configuration"
 docker compose config --quiet
 
 info "building the images"
-docker compose build --quiet migrate worker-core worker-ingest
+docker compose build --quiet migrate worker-core worker-ingest worker-plaso
 
 info "validating FlowLine configuration"
 docker compose run --rm --no-deps migrate flowline config validate

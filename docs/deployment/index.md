@@ -1,6 +1,6 @@
 # Déploiement
 
-## Services (Phase 2)
+## Services (Phase 3)
 
 | Service | Image | Rôle | Réseaux | Données montées |
 |---|---|---|---|---|
@@ -12,7 +12,10 @@
 | `worker-core` | `flowline-worker-core` | Vérification d'intégrité (`sha256sum`) | `processing` | `store/evidence` en **lecture seule**, `staging/worker_core` |
 | `worker-ingest` | `flowline-worker-ingest` | Identification et extraction sûre des archives (ADR-0017) | `processing` | `store/evidence` en **lecture seule**, `staging/worker_ingest`, `tmpfs` privé `/run/flowline-secrets` (`0700`, `noexec`) pour les mots de passe d'archive |
 
-Les workers des moteurs d'analyse (un par famille, Phases 3 à 5) suivront le même modèle.
+| `worker-plaso` | `flowline-worker-plaso` (à partir de `log2timeline/plaso:20261027`, digest épinglé) | Plaso : timeline, exports JSONL et CSV (ADR-0019) | `processing` | `store/evidence` et `store/extracted` en **lecture seule**, `staging/worker_plaso` ; mémoire `FLOWLINE_PLASO_MEMORY` (8g par défaut), `pids_limit` 512 |
+
+Les workers des autres moteurs (un par famille de dépendances, Phases 4 et 5) suivront le
+même modèle.
 
 ## Réseaux
 
@@ -39,7 +42,8 @@ data/
 L'API et l'orchestrateur montent tout `pipeline/`. L'API déplace un téléversement de
 `incoming/` vers `store/` sans copie. L'orchestrateur **copie** les sorties d'un worker
 depuis son staging, sans suivre de lien (ADR-0018). Un worker ne voit que les preuves, en
-lecture seule, et son propre staging ; il ne voit ni `results/` ni `extracted/`.
+lecture seule, et son propre staging ; il ne voit jamais `results/`. Seul `worker-plaso`
+voit aussi `extracted/`, en lecture seule, car il analyse les fichiers extraits (ADR-0019).
 
 ## Durcissement appliqué à tous les services
 
@@ -67,6 +71,7 @@ transmis aux conteneurs via les `secrets` Compose (montés sous `/run/secrets/`)
 | `valkey_orchestrator_password` | Utilisateur `orchestrator` : flux `flowline:q:*` et `flowline:r:*`, publication des annulations. Aucun accès à `flowline:secret:*`. |
 | `valkey_worker_core_password` | Utilisateur `worker_core` : lecture de `flowline:q:worker_core`, écriture de `flowline:r:worker_core`, écoute de `flowline:events:cancel`. Aucune autre clé, aucune commande d'administration. |
 | `valkey_worker_ingest_password` | Utilisateur `worker_ingest` : ses propres flux, l'écoute des annulations, et `GETDEL` (lecture unique) sur `flowline:secret:*`. Pas de `GET`, pas de `KEYS`. |
+| `valkey_worker_plaso_password` | Utilisateur `worker_plaso` : ses propres flux et l'écoute des annulations, comme `worker_core`. Aucun accès aux secrets d'archive. |
 | `valkey_users.acl` | ACL Valkey : contient seulement des **empreintes SHA-256** des mots de passe. L'utilisateur `default` est **désactivé**. |
 
 Les composants lisent leurs mots de passe dans des fichiers (`*_PASSWORD_FILE`), jamais
@@ -80,7 +85,8 @@ dans des variables d'environnement.
 | `FLOWLINE_DATA_ROOT` | (optionnel) | Remplace `storage.local.root` |
 | `FLOWLINE_DATABASE_HOST`, `_PORT`, `_NAME`, `_USER`, `_PASSWORD_FILE` | contrôle | Connexion PostgreSQL |
 | `FLOWLINE_QUEUE_HOST`, `_PORT`, `_USER`, `_PASSWORD_FILE` | contrôle, workers | Connexion Valkey |
-| `FLOWLINE_WORKER_ID` | workers | Identité du worker (`worker_core`, `worker_ingest`) : détermine ses adaptateurs et sa file |
+| `FLOWLINE_WORKER_ID` | workers | Identité du worker (`worker_core`, `worker_ingest`, `worker_plaso`) : détermine ses adaptateurs et sa file |
+| `FLOWLINE_PLASO_IMAGE` | `worker-plaso` | Référence de l'image Plaso officielle (tag et digest), fixée à la construction et enregistrée avec la version du moteur |
 | `FLOWLINE_SECRET_DIR` | `worker-ingest` | Répertoire privé (`tmpfs`, `0700`, propriété du worker) où un secret est écrit le temps d'une tentative. Le worker refuse de démarrer si le répertoire ne respecte pas ces conditions. |
 | `FLOWLINE_FRONTEND_DIR` | api | Fichiers de l'UI |
 
@@ -96,8 +102,8 @@ mettre entièrement en mémoire tampon (`proxy_request_buffering off` avec nginx
 
 | Script | Contrôle |
 |---|---|
-| `scripts/verify_deployment.sh` | Propriétés de sécurité de la stack démarrée : non-root, rootfs en lecture seule, capacités, réseaux internes, isolation des workers (pas de base, pas d'egress, preuves en lecture seule, pas d'accès aux résultats ni aux fichiers extraits), `tmpfs` privé des secrets, ACL Valkey par composant (dont la lecture unique des mots de passe d'archive), authentification de l'API |
-| `scripts/e2e.sh` | Critères de sortie des Phases 1 et 2, sur la stack démarrée, avec des données synthétiques (archive avec entrée hostile, archive chiffrée AES sans puis avec mot de passe) |
+| `scripts/verify_deployment.sh` | Propriétés de sécurité de la stack démarrée : non-root, rootfs en lecture seule, capacités, réseaux internes, isolation des workers (pas de base, pas d'egress, preuves en lecture seule, pas d'accès aux résultats ; fichiers extraits visibles en lecture seule par `worker-plaso` seulement), `tmpfs` privé des secrets, ACL Valkey par composant (dont la lecture unique des mots de passe d'archive), authentification de l'API |
+| `scripts/e2e.sh` | Critères de sortie des Phases 1 à 3, sur la stack démarrée, avec des données synthétiques (archive avec entrée hostile, archive chiffrée AES sans puis avec mot de passe, collecte Linux au contenu connu traitée par le vrai Plaso et vérification des événements attendus) |
 
 Les deux sont exécutés par la CI (job `deployment`) après une installation vierge.
 

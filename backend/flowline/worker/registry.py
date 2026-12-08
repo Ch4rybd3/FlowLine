@@ -8,10 +8,12 @@ from flowline.core.config import FlowLineConfig
 from flowline.engines.contract import EngineAdapter
 from flowline.engines.ingest import IngestAdapter
 from flowline.engines.integrity import IntegrityCheckAdapter
+from flowline.engines.plaso import PlasoAdapter
 
 WORKER_ADAPTERS: dict[str, list[Callable[[FlowLineConfig], EngineAdapter]]] = {
     "worker_core": [lambda config: IntegrityCheckAdapter()],
     "worker_ingest": [lambda config: IngestAdapter(config.security.archive)],
+    "worker_plaso": [lambda config: PlasoAdapter()],
 }
 
 

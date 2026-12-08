@@ -5,16 +5,18 @@ collectes, d'images disque et d'images mémoire, inventaire, sélection des mote
 asynchrone isolée et conservation des sorties natives avec leur provenance. Utilisable seul,
 via CLI et API REST. Une intégration à un outil de gestion de cas passera uniquement par l'API.
 
-> **État : Phase 2 (ingestion et inventaire).** API authentifiée, persistance, orchestrateur,
-> workers, CLI et UI légère : investigations, dépôt de preuves, vérification d'intégrité,
-> détection de format, extraction sûre des archives (dont chiffrées), inventaire et
-> familles d'artefacts, jobs asynchrones, annulation, relance. **Aucun moteur d'analyse
-> forensic n'est encore intégré** (Phases 3 à 6). Voir `docs/index.md` pour l'état détaillé.
+> **État : Phase 3 (Plaso).** API authentifiée, persistance, orchestrateur, workers, CLI et
+> UI légère : investigations, dépôt de preuves, vérification d'intégrité, détection de
+> format, extraction sûre des archives (dont chiffrées), inventaire et familles d'artefacts,
+> jobs asynchrones, annulation, relance, et **timeline Plaso** (stockage `.plaso`, exports
+> JSONL et CSV). Les outils spécialisés, Volatility et les images disque arrivent en
+> Phases 4 à 6. Voir `docs/index.md` pour l'état détaillé.
 
 ## Démarrage rapide
 
 Prérequis : Linux, Docker Engine avec Compose ≥ 2.24, un utilisateur non-root membre du
-groupe `docker`, `python3` pour les scripts de vérification.
+groupe `docker`, `python3` pour les scripts de vérification, environ 8 Go de RAM pour
+Plaso (réglable : `FLOWLINE_PLASO_MEMORY`).
 
 ```bash
 git clone <repository-url>
@@ -31,8 +33,8 @@ uv tool install --from . flowline
 export FLOWLINE_API_TOKEN_FILE="$PWD/secrets/admin_token"
 flowline case create CASE-001 --title "Premier cas"
 flowline evidence upload <case_id> ./collecte.tar.gz
-flowline job create <case_id> --evidence <evidence_id> --profile inventory
-flowline job watch <job_id> && flowline evidence inventory <evidence_id>
+flowline job create <case_id> --evidence <evidence_id> --profile timeline
+flowline job watch <job_id> && flowline artifact list <job_id>   # timeline.plaso, .jsonl, .csv
 ```
 
 Documentation : `docs/user-guide/` (installation, utilisation, archives et inventaire).

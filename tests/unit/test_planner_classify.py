@@ -52,7 +52,36 @@ def test_unavailable_engine_with_matching_artifacts(config) -> None:  # type: ig
     assert by_engine["evtxecmd"].status == PlanEntryStatus.UNAVAILABLE
     assert "windows_evtx" in by_engine["evtxecmd"].reason
     assert by_engine["webhistory"].status == PlanEntryStatus.NOT_APPLICABLE
-    assert plan.tasks == []  # no forensic engine is integrated yet (ADR-0014)
+    assert [t.engine_id for t in plan.tasks] == ["plaso"]  # the only integrated engine
+
+
+def test_plaso_also_scheduled_for_unrecognized_files(config) -> None:  # type: ignore[no-untyped-def]
+    """ADR-0019: Plaso recognizes its inputs itself; other engines never get them."""
+    plan = build_analysis_plan(config, "standard", uuid4(), set(), unrecognized=12)
+    by_engine = {e.engine_id: e for e in plan.entries}
+    assert by_engine["plaso"].status == PlanEntryStatus.SCHEDULED
+    assert "12 unrecognized files" in by_engine["plaso"].reason
+    assert by_engine["evtxecmd"].status == PlanEntryStatus.NOT_APPLICABLE
+    task = plan.tasks[0]
+    assert task.engine_id == "plaso" and task.worker == "worker_plaso"
+    assert task.parameters["parsers"] == "!filestat"  # engine parameters copied to the task
+
+
+def test_plaso_not_scheduled_without_files(config) -> None:  # type: ignore[no-untyped-def]
+    plan = build_analysis_plan(config, "timeline", uuid4(), set(), unrecognized=0)
+    assert plan.tasks == []
+    assert plan.entries[0].status == PlanEntryStatus.NOT_APPLICABLE
+
+
+def test_family_restricted_profile_ignores_unrecognized_files(config) -> None:  # type: ignore[no-untyped-def]
+    """The browser profile restricts the analysis to browser families: unrecognized
+    files alone do not schedule Plaso there."""
+    plan = build_analysis_plan(config, "browser", uuid4(), {"linux_logs"}, unrecognized=50)
+    assert plan.tasks == []
+    plan = build_analysis_plan(
+        config, "browser", uuid4(), {"browser_firefox_history"}, unrecognized=50
+    )
+    assert [t.engine_id for t in plan.tasks] == ["plaso"]
 
 
 def test_no_inventory_reason_is_reported(config) -> None:  # type: ignore[no-untyped-def]
